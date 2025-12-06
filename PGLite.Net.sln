@@ -1,0 +1,31 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net", "PGLite.Net\PGLite.Net.csproj", "{68F798B9-5254-4BC1-9F4B-37F38E73F11D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.Tests", "PGLite.Net.Tests\PGLite.Net.Tests.csproj", "{DF757E3B-5893-4A28-9352-75753E991A5B}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{68F798B9-5254-4BC1-9F4B-37F38E73F11D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{68F798B9-5254-4BC1-9F4B-37F38E73F11D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{68F798B9-5254-4BC1-9F4B-37F38E73F11D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{68F798B9-5254-4BC1-9F4B-37F38E73F11D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{DF757E3B-5893-4A28-9352-75753E991A5B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{DF757E3B-5893-4A28-9352-75753E991A5B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{DF757E3B-5893-4A28-9352-75753E991A5B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{DF757E3B-5893-4A28-9352-75753E991A5B}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {90D31E81-93C3-4783-AE10-FABDD1B0CD73}
+	EndGlobalSection
+EndGlobal
