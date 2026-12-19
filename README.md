@@ -47,9 +47,40 @@ catch (PGLiteException ex) when (ex.SqlState == "23505")
 }
 ```
 
+## Storage
+
+By default, each instance starts a fresh database in a temporary filesystem;
+disposing the instance discards it. Select a persistent mode before startup:
+
+```csharp
+using var disk = new PGLite(PGLiteStorage.Disk("./database"));
+disk.Query("CREATE TABLE IF NOT EXISTS items (id integer PRIMARY KEY)");
+// Queries use ./database/pgdata directly. Reopen the same path to resume.
+
+using var hybrid = new PGLite(PGLiteStorage.Hybrid("./database.tar.gz"));
+hybrid.Query("CREATE TABLE IF NOT EXISTS items (id integer PRIMARY KEY)");
+hybrid.SaveToDisk(); // Updates the archive at the configured path.
+```
+
+Disk mode uses a dedicated directory. Only one PGLite.Net instance may open
+it at a time. WAL-backed changes persist without a separate save; PostgreSQL
+can use its WAL to recover after an unclean stop. Do not edit the directory or
+open it with another PostgreSQL process while PGLite.Net owns it.
+
+Hybrid mode loads a PGlite PGDATA tar archive (plain or gzip-compressed) into
+memory at startup, or initializes a fresh database if the file is missing.
+It never writes the database back implicitly, including on disposal.
+`SaveToDisk()` refuses to run inside an open or failed transaction. It runs a
+PostgreSQL checkpoint and excludes other queries until the snapshot is
+written, so the archive is a recoverable copy of committed WAL-backed data.
+It flushes a temporary archive and atomically replaces the previous archive on
+the same filesystem. The destination directory must already exist; on Linux
+and macOS it is also synced before the save returns.
+Temporary tables and other session state are not part of the persistence guarantee.
+
 ## Limitations
 
-- Each `PGLite` instance creates a fresh database in memory; nothing is written to disk.
+- Disk and hybrid storage do not support tablespaces outside PGDATA.
 - Queries use PostgreSQL's simple query protocol: no parameter binding, and all values
   are returned as text.
 - PostgreSQL runs in single-user mode, so an instance serves one caller at a time.

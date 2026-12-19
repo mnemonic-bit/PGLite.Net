@@ -5,41 +5,86 @@ namespace PGLiteNet;
 
 public sealed class PGLite : IDisposable
 {
+    private readonly PGLiteStorage _storage;
+    private readonly object _gate = new();
     private PgLiteWasmBinding? _binding;
     private bool _disposed;
+
+    public PGLite() : this(PGLiteStorage.Temporary) { }
+
+    /// <summary>Configures storage before PostgreSQL starts.</summary>
+    public PGLite(PGLiteStorage storage)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        _storage = storage;
+    }
 
     /// <summary>Executes SQL and returns the final statement's result, starting PostgreSQL if needed.</summary>
     public QueryResult Query(string sql)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        var message = SimpleQueryProtocol.Encode(sql);
-        LoadWasm();
-        return SimpleQueryProtocol.Parse(_binding!.ExecProtocol(message));
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var message = SimpleQueryProtocol.Encode(sql);
+            LoadWasm();
+            return SimpleQueryProtocol.Parse(_binding!.ExecProtocol(message));
+        }
     }
 
     public void LoadWasm()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_binding is not null) return;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_binding is not null) return;
 
-        var binding = new PgLiteWasmBinding(Path.Combine(AppContext.BaseDirectory, "WASM"));
-        try
-        {
-            binding.Boot();
-            _binding = binding;
+            var binding = new PgLiteWasmBinding(Path.Combine(AppContext.BaseDirectory, "WASM"), _storage);
+            try
+            {
+                binding.Boot();
+                if (_storage.Kind != PGLiteStorage.Mode.Temporary)
+                    SimpleQueryProtocol.Parse(binding.ExecProtocol(SimpleQueryProtocol.Encode("SET search_path TO public")));
+                _binding = binding;
+            }
+            catch
+            {
+                binding.Dispose();
+                throw;
+            }
         }
-        catch
+    }
+
+    /// <summary>Writes a gzip-compressed PGDATA tar archive to the configured hybrid path.</summary>
+    /// <remarks>
+    /// Saving requires an idle transaction state and checkpoints PostgreSQL while excluding other queries.
+    /// The archive contains committed, WAL-backed data. It is flushed before atomically replacing the
+    /// previous archive on the same filesystem. The destination directory must already exist.
+    /// Changes made after saving are not included.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">This is not a hybrid instance, or a transaction is open
+    /// (including a failed transaction awaiting rollback).</exception>
+    public void SaveToDisk()
+    {
+        lock (_gate)
         {
-            binding.Dispose();
-            throw;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_storage.Kind != PGLiteStorage.Mode.Hybrid)
+                throw new InvalidOperationException("Saving is only available in hybrid storage mode.");
+            if (Query("").TransactionStatus != 'I')
+                throw new InvalidOperationException("Commit or roll back the open transaction before saving.");
+            Query("CHECKPOINT");
+            _binding!.Save(_storage.Path!);
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _binding?.Dispose();
-        _binding = null;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _binding?.Dispose();
+            _binding = null;
+        }
     }
 }
