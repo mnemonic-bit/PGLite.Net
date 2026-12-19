@@ -29,7 +29,8 @@ internal static class SimpleQueryProtocol
         char? transactionStatus = null;
         var notices = new List<PostgresNotice>();
         var parameters = new Dictionary<string, string>(StringComparer.Ordinal);
-        var copyData = new List<byte[]>();
+        List<byte[]>? copyData = null;
+        IReadOnlyList<byte[]> finalCopyData = [];
         PGLiteException? error = null;
 
         var frames = new Reader(response);
@@ -53,14 +54,17 @@ internal static class SimpleQueryProtocol
                     commandTag = message.ReadString();
                     finalFields = fields;
                     finalRows = rows.ToArray();
+                    finalCopyData = copyData is null ? [] : copyData.AsReadOnly();
                     fields = [];
                     rows.Clear();
+                    copyData = null;
                     empty = false;
                     break;
                 case 'I':
                     commandTag = null;
                     finalFields = [];
                     finalRows = [];
+                    finalCopyData = [];
                     empty = true;
                     break;
                 case 'E':
@@ -74,7 +78,7 @@ internal static class SimpleQueryProtocol
                     parameters[message.ReadString()] = message.ReadString();
                     break;
                 case 'd':
-                    copyData.Add(message.ReadRemainingBytes().ToArray());
+                    (copyData ??= []).Add(message.ReadRemainingBytes().ToArray());
                     break;
                 case 'Z':
                     transactionStatus = (char)message.ReadByte();
@@ -91,7 +95,7 @@ internal static class SimpleQueryProtocol
         if (transactionStatus is null || (commandTag is null && !empty)) throw InvalidMessage();
         return new(finalFields, finalRows, commandTag, empty, transactionStatus.Value, notices, parameters)
         {
-            CopyData = copyData.AsReadOnly(),
+            CopyData = finalCopyData,
         };
     }
 

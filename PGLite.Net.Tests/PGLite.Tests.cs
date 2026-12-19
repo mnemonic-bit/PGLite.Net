@@ -112,6 +112,28 @@ namespace PGLiteNet.Tests
         }
 
         [Fact]
+        public void QueryReturnsCopyDataOnlyForFinalStatement()
+        {
+            using var pgLite = new PGLite();
+
+            var emptyCopy = pgLite.Query("COPY (SELECT 1) TO STDOUT; COPY (SELECT 1 WHERE false) TO STDOUT");
+            Assert.Equal("COPY 0", emptyCopy.CommandTag);
+            Assert.Empty(emptyCopy.CopyData);
+
+            var nonemptyCopy = pgLite.Query("COPY (SELECT 1) TO STDOUT; COPY (SELECT 2) TO STDOUT");
+            Assert.Equal("COPY 1", nonemptyCopy.CommandTag);
+            Assert.Equal("2\n"u8.ToArray(), Assert.Single(nonemptyCopy.CopyData));
+
+            var select = pgLite.Query("COPY (SELECT 1) TO STDOUT; SELECT 2");
+            Assert.Equal("SELECT 1", select.CommandTag);
+            Assert.Equal("2", Assert.Single(Assert.Single(select.Rows)));
+            Assert.Empty(select.CopyData);
+
+            var error = Assert.Throws<PGLiteException>(() => pgLite.Query("COPY (SELECT 1) TO STDOUT; SELECT 1 / 0"));
+            Assert.Equal("22012", error.SqlState);
+        }
+
+        [Fact]
         public void QueryUsesBundledLatin1Conversion()
         {
             using var pgLite = new PGLite();
