@@ -19,6 +19,7 @@ internal sealed class PgLiteWasmBinding : IDisposable
     private readonly Memory _memory;
     private readonly Table _table;
     private readonly EmscriptenSyscalls _syscalls;
+    private readonly EncodingConversionImports _encoding;
     private byte[] _request = [];
     private int _requestOffset;
     private readonly MemoryStream _response = new();
@@ -46,6 +47,7 @@ internal sealed class PgLiteWasmBinding : IDisposable
             _stack = new Global(_store, ValueKind.Int32, stackTop, Mutability.Mutable);
             _heap = new Global(_store, ValueKind.Int32, stackTop, Mutability.Mutable);
             _syscalls = new EmscriptenSyscalls(_memory, _vfs, InvokeInt, InvokeVoid);
+            _encoding = new EncodingConversionImports(_memory, InvokeInt, InvokeVoid);
             using var module = Module.FromBytes(_engine, "pglite.wasm", wasm);
             using var linker = new Linker(_engine);
             Link(module, linker, MemoryBase, TableBase);
@@ -166,8 +168,12 @@ internal sealed class PgLiteWasmBinding : IDisposable
                             definition = FindFunction(name);
                         if (definition is null)
                         {
-                            definition = Function.FromCallback(_store, (_, args, results) => Dispatch(function, args, results),
-                                function.Parameters, function.Results);
+                            var isEncodingImport = pending is not null && ns == "env" && _encoding.Supports(name);
+                            definition = Function.FromCallback(_store, (_, args, results) =>
+                            {
+                                if (isEncodingImport) _encoding.Dispatch(name, args, results);
+                                else Dispatch(function, args, results);
+                            }, function.Parameters, function.Results);
                             _hostFunctions.Add((ns, name), definition);
                         }
                     }

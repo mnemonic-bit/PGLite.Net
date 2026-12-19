@@ -112,6 +112,20 @@ namespace PGLiteNet.Tests
         }
 
         [Fact]
+        public void QueryUsesBundledLatin1Conversion()
+        {
+            using var pgLite = new PGLite();
+
+            var result = pgLite.Query("SELECT convert_to('hello', 'LATIN1'), convert_to('café', 'LATIN1'), convert_from(decode('e9', 'hex'), 'LATIN1')");
+
+            Assert.Equal(new[] { "\\x68656c6c6f", "\\x636166e9", "é" }, Assert.Single(result.Rows));
+            Assert.Equal("\\x", Assert.Single(Assert.Single(pgLite.Query("SELECT convert_to('', 'LATIN1')").Rows)));
+            var error = Assert.Throws<PGLiteException>(() => pgLite.Query("SELECT convert_to('☃', 'LATIN1')"));
+            Assert.Equal("22P05", error.SqlState);
+            Assert.Equal("1", Assert.Single(Assert.Single(pgLite.Query("SELECT 1").Rows)));
+        }
+
+        [Fact]
         public void QueryHandlesEmptyInputAndServerNotices()
         {
             using var pgLite = new PGLite();
