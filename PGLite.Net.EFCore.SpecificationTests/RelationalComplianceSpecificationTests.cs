@@ -17,7 +17,15 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Query.SpatialQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.SpatialQueryRelationalTestBase<>),
 
-        // Pending canonical EF Core specification suites to be enabled incrementally in follow-up PRs.
+        // These tests consume multi-row result sets emitted by stored procedures. PostgreSQL CALL
+        // returns only a row of output parameters; switching to set-returning functions would change the contract.
+        typeof(Microsoft.EntityFrameworkCore.Query.FromSqlSprocQueryTestBase<>),
+
+        // The Npgsql database lifecycle opens a separate admin database to create/drop the target.
+        // A PGLite wire endpoint only serves the one embedded database, including for admin connections.
+        typeof(Microsoft.EntityFrameworkCore.Migrations.MigrationsInfrastructureTestBase<>),
+
+        // Pending canonical EF Core specification suites.
         typeof(Microsoft.EntityFrameworkCore.JsonTypesTestBase),
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryTestBase),
@@ -28,7 +36,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Update.StoredProcedureUpdateTestBase),
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryRelationalTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.FromSqlSprocQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarFromSqlQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.JsonQueryRelationalTestBase<>),
@@ -37,7 +44,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Query.TPCGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.TPTGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.UdfDbFunctionTestBase<>),
-        typeof(Microsoft.EntityFrameworkCore.Migrations.MigrationsInfrastructureTestBase<>),
     ];
 
     protected override Assembly TargetAssembly => typeof(RelationalComplianceSpecificationTests).Assembly;
