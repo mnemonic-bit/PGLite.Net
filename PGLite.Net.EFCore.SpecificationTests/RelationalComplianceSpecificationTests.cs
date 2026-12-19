@@ -19,7 +19,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
 
         // Pending canonical EF Core specification suites to be enabled incrementally in follow-up PRs.
         typeof(Microsoft.EntityFrameworkCore.JsonTypesTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Types.TypeTestBase<,>),
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarQueryTestBase<>),
@@ -27,7 +26,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.JsonTypesRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Update.JsonUpdateTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Update.StoredProcedureUpdateTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Types.RelationalTypeTestBase<,>),
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocPrecompiledQueryRelationalTestBase),
