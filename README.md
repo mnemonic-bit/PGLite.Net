@@ -103,6 +103,8 @@ db.SaveToDisk(); // Hybrid mode only; all transactions must be finished.
 ```
 
 For ADO.NET, call `db.GetNpgsqlDataSource()` and open an Npgsql connection.
+Getting the data source (including through `UsePGLite`) starts the embedded
+database if it isn't running yet.
 Dispose contexts and connections normally; dispose `db` to stop the endpoint
 and dispose its data source.
 
@@ -110,6 +112,8 @@ Only one physical connection can use the embedded session at a time, so
 pooling is disabled and another connection waits until the first closes
 (subject to Npgsql's connection timeout). Don't hold a connection open while
 waiting for another. Close it before using the direct `db.Query()` API.
+Ambient transactions (`TransactionScope`) can reuse the same connection
+sequentially; distributed transactions aren't supported.
 The bridge resets session state between clients. It serves only the embedded
 database, uses no TLS, and doesn't support server-side cancellation or
 streaming COPY. A client timeout does not guarantee PostgreSQL stopped the

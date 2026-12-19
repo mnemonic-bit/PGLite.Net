@@ -15,15 +15,17 @@ internal sealed class PGLiteWireBridge : IDisposable
     private readonly PGLite _database;
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _stopping = new();
+    private readonly SemaphoreSlim _sessionSlot = new(1);
     private readonly string _password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly Task _server;
 
     internal PGLiteWireBridge(PGLite database)
     {
         _database = database;
-        _listener.Start();
         try
         {
+            database.LoadWasm();
+            _listener.Start();
             var settings = new NpgsqlConnectionStringBuilder
             {
                 Host = IPAddress.Loopback.ToString(),
@@ -34,7 +36,6 @@ internal sealed class PGLiteWireBridge : IDisposable
                 SslMode = SslMode.Disable,
                 GssEncryptionMode = GssEncryptionMode.Disable,
                 Pooling = false,
-                Enlist = false,
                 CancellationTimeout = -1,
             };
             DataSource = NpgsqlDataSource.Create(settings.ConnectionString);
@@ -44,6 +45,7 @@ internal sealed class PGLiteWireBridge : IDisposable
         {
             _listener.Stop();
             _stopping.Dispose();
+            _sessionSlot.Dispose();
             throw;
         }
     }
@@ -53,34 +55,56 @@ internal sealed class PGLiteWireBridge : IDisposable
     private async Task ServeAsync()
     {
         var stopping = _stopping.Token;
-        while (!stopping.IsCancellationRequested)
+        var clients = new HashSet<Task>();
+        try
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                var client = await _listener.AcceptTcpClientAsync(stopping).ConfigureAwait(false);
+                clients.RemoveWhere(task => task.IsCompletedSuccessfully);
+                clients.Add(Task.Run(() => HandleClientAsync(client, stopping)));
+            }
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            await Task.WhenAll(clients).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken stopping)
+    {
+        using (client)
         {
             try
             {
-                using var client = await _listener.AcceptTcpClientAsync(stopping).ConfigureAwait(false);
                 client.NoDelay = true;
-                await ServeClientAsync(client.GetStream(), stopping).ConfigureAwait(false);
+                var stream = client.GetStream();
+                using var startup = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                startup.CancelAfter(TimeSpan.FromSeconds(15));
+                if (!await AuthenticateAsync(stream, startup.Token).ConfigureAwait(false)) return;
+
+                await _sessionSlot.WaitAsync(startup.Token).ConfigureAwait(false);
+                try
+                {
+                    await ServeSessionAsync(stream, stopping).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _sessionSlot.Release();
+                }
             }
-            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            catch (Exception error) when (error is IOException or SocketException or OperationCanceledException)
+            catch (Exception error) when (error is InvalidDataException or IOException or SocketException or
+                OperationCanceledException or ObjectDisposedException)
             {
             }
         }
     }
 
-    private async Task ServeClientAsync(NetworkStream stream, CancellationToken stopping)
+    private async Task ServeSessionAsync(NetworkStream stream, CancellationToken stopping)
     {
-        using var startup = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-        startup.CancelAfter(TimeSpan.FromSeconds(15));
-        if (!await AuthenticateAsync(stream, startup.Token).ConfigureAwait(false)) return;
-
         PGLite.WireSession session;
         try
         {
@@ -194,6 +218,7 @@ internal sealed class PGLiteWireBridge : IDisposable
         {
             _listener.Stop();
             _stopping.Dispose();
+            _sessionSlot.Dispose();
             DataSource.Dispose();
         }
     }

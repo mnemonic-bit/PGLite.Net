@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Transactions;
 using AwesomeAssertions;
 using Npgsql;
 
@@ -7,6 +8,44 @@ namespace PGLiteNet;
 
 public sealed class NpgsqlTests
 {
+    [Fact]
+    public void StartsPostgresBeforeOpeningTheFirstConnection()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var db = new PGLite(PGLiteStorage.Disk(directory.FullName));
+            var versionFile = Path.Combine(directory.FullName, "pgdata", "PG_VERSION");
+            File.Exists(versionFile).Should().BeFalse();
+
+            db.GetNpgsqlDataSource();
+
+            File.Exists(versionFile).Should().BeTrue();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task EnlistsNpgsqlCommandsInTheAmbientTransaction()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        await using (var create = dataSource.CreateCommand("CREATE TABLE items (id int)"))
+            await create.ExecuteNonQueryAsync();
+
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await using var insert = dataSource.CreateCommand("INSERT INTO items VALUES (1)");
+            await insert.ExecuteNonQueryAsync();
+        }
+
+        await using var check = dataSource.CreateCommand("SELECT count(*) FROM items");
+        (await check.ExecuteScalarAsync()).Should().Be(0L);
+    }
+
     [Fact]
     public async Task BindsParametersAndCommitsOrRollsBackTransactions()
     {
@@ -47,6 +86,17 @@ public sealed class NpgsqlTests
     }
 
     [Fact]
+    public async Task SharesTheDefaultSchemaWithDirectQueries()
+    {
+        using var db = new PGLite();
+        db.Query("CREATE TABLE items (id int); INSERT INTO items VALUES (42)");
+
+        await using var connection = await db.GetNpgsqlDataSource().OpenConnectionAsync();
+        await using var command = new NpgsqlCommand("SELECT id FROM items", connection);
+        (await command.ExecuteScalarAsync()).Should().Be(42);
+    }
+
+    [Fact]
     public async Task WaitsForThePreviousClientAndResetsItsSession()
     {
         using var db = new PGLite();
@@ -74,6 +124,47 @@ public sealed class NpgsqlTests
             FROM items
             """, second);
         (await check.ExecuteScalarAsync()).Should().Be(true);
+    }
+
+    [Fact]
+    public async Task MalformedStartupDoesNotStopTheBridge()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using (var tcp = new TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+            var stream = tcp.GetStream();
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 3 }, timeout.Token);
+            (await stream.ReadAsync(new byte[1], timeout.Token)).Should().Be(0);
+        }
+
+        await using var connection = await dataSource.OpenConnectionAsync(timeout.Token);
+        await using var command = new NpgsqlCommand("SELECT 1", connection);
+        (await command.ExecuteScalarAsync(timeout.Token)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task UnauthenticatedClientDoesNotBlockAnAuthenticatedClient()
+    {
+        using var db = new PGLite();
+        db.LoadWasm();
+        var dataSource = db.GetNpgsqlDataSource();
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var stalled = new TcpClient();
+        await stalled.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+        var stream = stalled.GetStream();
+        await stream.WriteAsync(new byte[] { 0, 0, 0, 8, 4, 210, 22, 47 }, timeout.Token);
+        var reply = new byte[1];
+        await stream.ReadExactlyAsync(reply, timeout.Token);
+        reply[0].Should().Be((byte)'N');
+
+        await using var connection = await dataSource.OpenConnectionAsync(timeout.Token);
+        await using var command = new NpgsqlCommand("SELECT 1", connection);
+        (await command.ExecuteScalarAsync(timeout.Token)).Should().Be(1);
     }
 
     [Fact]

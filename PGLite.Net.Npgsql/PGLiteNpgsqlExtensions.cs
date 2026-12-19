@@ -4,7 +4,8 @@ namespace PGLiteNet;
 
 public static class PGLiteNpgsqlExtensions
 {
-    /// <summary>Gets the Npgsql data source owned by this PGLite instance. Dispose its connections, not the data source.</summary>
+    /// <summary>Starts PostgreSQL if needed and gets the instance-owned Npgsql data source.
+    /// Dispose its connections, not the data source.</summary>
     public static NpgsqlDataSource GetNpgsqlDataSource(this PGLite database)
     {
         ArgumentNullException.ThrowIfNull(database);
