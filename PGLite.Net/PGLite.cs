@@ -3,7 +3,7 @@ using PGLiteNet.Protocol;
 
 namespace PGLiteNet;
 
-public sealed class PGLite : IDisposable
+public sealed partial class PGLite : IDisposable
 {
     private readonly PGLiteStorage _storage;
     private readonly object _gate = new();
@@ -25,10 +25,17 @@ public sealed class PGLite : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var message = SimpleQueryProtocol.Encode(sql);
-            LoadWasm();
-            return SimpleQueryProtocol.Parse(_binding!.ExecProtocol(message));
+            if (_wireSession is not null)
+                throw new InvalidOperationException("Close the Npgsql connection before calling Query.");
+            return QueryCore(sql);
         }
+    }
+
+    private QueryResult QueryCore(string sql)
+    {
+        var message = SimpleQueryProtocol.Encode(sql);
+        LoadWasm();
+        return SimpleQueryProtocol.Parse(_binding!.ExecProtocol(message));
     }
 
     public void LoadWasm()
@@ -36,6 +43,8 @@ public sealed class PGLite : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_wireFailure is not null)
+                throw new InvalidOperationException("The PostgreSQL session could not be reset. Dispose this PGLite instance.", _wireFailure);
             if (_binding is not null) return;
 
             var binding = new PgLiteWasmBinding(Path.Combine(AppContext.BaseDirectory, "WASM"), _storage);
@@ -86,21 +95,30 @@ public sealed class PGLite : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_storage.Kind != PGLiteStorage.Mode.Hybrid)
                 throw new InvalidOperationException("Saving is only available in hybrid storage mode.");
-            if (Query("").TransactionStatus != 'I')
+            if (!(_wireSession?.IsIdle ?? (QueryCore("").TransactionStatus == 'I')))
                 throw new InvalidOperationException("Commit or roll back the open transaction before saving.");
-            Query("CHECKPOINT");
+            QueryCore("CHECKPOINT");
             _binding!.Save(_storage.Path!);
         }
     }
 
     public void Dispose()
     {
-        lock (_gate)
+        IDisposable? wireBridge = null;
+        try
         {
-            if (_disposed) return;
-            _disposed = true;
-            _binding?.Dispose();
-            _binding = null;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                wireBridge = _wireBridge;
+                _binding?.Dispose();
+                _binding = null;
+            }
+        }
+        finally
+        {
+            wireBridge?.Dispose();
         }
     }
 }
