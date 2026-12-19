@@ -11,6 +11,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.Npgsql", "PGLite
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.EntityFrameworkCore", "PGLite.Net.EntityFrameworkCore\PGLite.Net.EntityFrameworkCore.csproj", "{E5E55E22-EAB0-476E-B5BE-7E80E8D68D4D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.EFCore.SpecificationTests", "PGLite.Net.EFCore.SpecificationTests\PGLite.Net.EFCore.SpecificationTests.csproj", "{329DB466-9BFC-4E04-9BBC-3B828F6FAB24}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -33,6 +35,10 @@ Global
 		{E5E55E22-EAB0-476E-B5BE-7E80E8D68D4D}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E5E55E22-EAB0-476E-B5BE-7E80E8D68D4D}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E5E55E22-EAB0-476E-B5BE-7E80E8D68D4D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{329DB466-9BFC-4E04-9BBC-3B828F6FAB24}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{329DB466-9BFC-4E04-9BBC-3B828F6FAB24}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{329DB466-9BFC-4E04-9BBC-3B828F6FAB24}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{329DB466-9BFC-4E04-9BBC-3B828F6FAB24}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
