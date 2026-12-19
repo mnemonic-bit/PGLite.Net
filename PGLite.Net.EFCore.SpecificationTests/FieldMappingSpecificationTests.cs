@@ -5,7 +5,6 @@ using Microsoft.EntityFrameworkCore.TestUtilities;
 
 namespace PGLiteNet.SpecificationTests;
 
-[DeferredSpecification("Staged coverage for field mapping and transaction reuse across contexts.")]
 public sealed class FieldMappingSpecificationTests(FieldMappingSpecificationTests.PGLiteFixture fixture)
     : FieldMappingTestBase<FieldMappingSpecificationTests.PGLiteFixture>(fixture)
 {

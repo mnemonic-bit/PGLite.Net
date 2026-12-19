@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore.TestUtilities;
 
 namespace PGLiteNet.SpecificationTests;
 
-[DeferredSpecification("Staged coverage for property values, mapping, and change tracking.")]
 public sealed class PropertyValuesSpecificationTests(PropertyValuesSpecificationTests.PGLiteFixture fixture)
     : PropertyValuesRelationalTestBase<PropertyValuesSpecificationTests.PGLiteFixture>(fixture)
 {

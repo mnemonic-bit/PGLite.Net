@@ -144,22 +144,29 @@ PostgreSQL server is needed. The project is part of the solution and runs in CI.
 dotnet test PGLite.Net.EFCore.SpecificationTests
 ```
 
-The initial default set covers `DbSet.Find`, EF's concurrency detector (on
-and off), and converted keys. Field mapping and property values are wired up
-but skipped by default for staged rollout. Other upstream suites are not
-wired up yet.
+The default set covers `DbSet.Find`, EF's concurrency detector (on and off),
+converted keys, field mapping, property values, relational updates/CRUD, store
+value generation, migrations, core Northwind queries (`Where`, `Select`,
+`Join`, set operations, keyless entities), and `RelationalComplianceTestBase`
+accounting for the full upstream suite. Suites blocked by single-user PGLite
+constraints or remaining provider gaps (such as `TransactionTestBase` and
+`FromSqlQueryTestBase`) are wired with `[DeferredSpecification]` reasons, and
+remaining upstream `*TestBase` classes are tracked in
+`RelationalComplianceSpecificationTests.IgnoredTestBases` for staged rollout.
 
 To advance the rollout:
 
 1. Run one deferred class without changing the CI baseline:
    ```sh
-   PGLITE_RUN_DEFERRED_EF_SPECS=1 dotnet test PGLite.Net.EFCore.SpecificationTests --filter 'FullyQualifiedName~FieldMappingSpecificationTests'
+   PGLITE_RUN_DEFERRED_EF_SPECS=1 dotnet test PGLite.Net.EFCore.SpecificationTests --filter 'FullyQualifiedName~TransactionSpecificationTests'
    ```
    Omit the filter to run all wired classes. Skips defined by Microsoft still apply.
 2. Fix any compatibility failures and remove the class's
-   `[DeferredSpecification]` marker once it's ready. For a new area, inherit its
-   canonical base class, use the PGLite test-store factory in the fixture, and
-   start with a `[DeferredSpecification]` marker that explains what is deferred.
+   `[DeferredSpecification]` marker once it's ready. For a new area, remove its
+   base class from `RelationalComplianceSpecificationTests.IgnoredTestBases`,
+   inherit its canonical base class, use the PGLite test-store factory in the
+   fixture, and start with a `[DeferredSpecification]` marker that explains
+   what is deferred.
 3. Run the default specification project again to check the new CI baseline.
 
 ## Project layout
