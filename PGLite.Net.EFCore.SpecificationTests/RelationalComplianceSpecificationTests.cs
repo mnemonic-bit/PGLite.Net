@@ -70,7 +70,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.ModelBuilding.ModelBuilderTest.OneToManyTestBase),
         typeof(Microsoft.EntityFrameworkCore.ModelBuilding.ModelBuilderTest.OneToOneTestBase),
         typeof(Microsoft.EntityFrameworkCore.ModelBuilding.ModelBuilderTest.OwnedTypesTestBase),
-        typeof(Microsoft.EntityFrameworkCore.ConnectionInterceptionTestBase),
         typeof(Microsoft.EntityFrameworkCore.DesignTimeTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.JsonTypesRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.OptimisticConcurrencyRelationalTestBase<,>),
