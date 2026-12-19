@@ -18,7 +18,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Query.SpatialQueryRelationalTestBase<>),
 
         // Pending canonical EF Core specification suites to be enabled incrementally in follow-up PRs.
-        typeof(Microsoft.EntityFrameworkCore.ApiConsistencyTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.GraphUpdatesTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.ProxyGraphUpdatesTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.JsonTypesTestBase),
