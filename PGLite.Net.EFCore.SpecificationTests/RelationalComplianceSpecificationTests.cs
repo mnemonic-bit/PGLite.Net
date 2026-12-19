@@ -12,6 +12,11 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
 {
     protected override ICollection<Type> IgnoredTestBases { get; } =
     [
+        // The bundled PostgreSQL WebAssembly build does not ship PostGIS.
+        typeof(Microsoft.EntityFrameworkCore.SpatialTestBase<>),
+        typeof(Microsoft.EntityFrameworkCore.Query.SpatialQueryTestBase<>),
+        typeof(Microsoft.EntityFrameworkCore.Query.SpatialQueryRelationalTestBase<>),
+
         // Pending canonical EF Core specification suites to be enabled incrementally in follow-up PRs.
         typeof(Microsoft.EntityFrameworkCore.ApiConsistencyTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.BadDataJsonDeserializationTestBase),
@@ -44,7 +49,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.SeedingTestBase),
         typeof(Microsoft.EntityFrameworkCore.SerializationTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.SingletonInterceptorsTestBase<>),
-        typeof(Microsoft.EntityFrameworkCore.SpatialTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.StoreGeneratedFixupTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.StoreGeneratedTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.WithConstructorsTestBase<>),
@@ -63,7 +67,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Query.OwnedQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.PrimitiveCollectionsQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.QueryFilterFuncletizationTestBase<>),
-        typeof(Microsoft.EntityFrameworkCore.Query.SpatialQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.Associations.AssociationsBulkUpdateTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.Associations.AssociationsCollectionTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.Associations.AssociationsMiscellaneousTestBase<>),
@@ -149,7 +152,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Query.PrecompiledSqlPregenerationQueryRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.PrimitiveCollectionsQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.SharedTypeQueryRelationalTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.SpatialQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.SqlExecutorTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.SqlQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.ToSqlQueryTestBase),
