@@ -9,6 +9,28 @@ namespace PGLiteNet;
 public sealed class NpgsqlTests
 {
     [Fact]
+    public async Task AuthenticatedClientCanWaitLongerThanTheAuthenticationDeadline()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        await using var first = await dataSource.OpenConnectionAsync();
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString) { Timeout = 35 };
+        await using var second = first.CloneWith(settings.ConnectionString);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var open = second.OpenAsync(deadline.Token);
+
+        var authDeadlinePassed = Task.Delay(TimeSpan.FromSeconds(17), deadline.Token);
+        if (await Task.WhenAny(open, authDeadlinePassed) == open)
+            await open;
+        open.IsCompleted.Should().BeFalse();
+
+        await first.CloseAsync();
+        await open;
+        await using var command = new NpgsqlCommand("SELECT 1", second);
+        (await command.ExecuteScalarAsync(deadline.Token)).Should().Be(1);
+    }
+
+    [Fact]
     public void StartsPostgresBeforeOpeningTheFirstConnection()
     {
         var directory = Directory.CreateTempSubdirectory();
@@ -165,6 +187,39 @@ public sealed class NpgsqlTests
         await using var connection = await dataSource.OpenConnectionAsync(timeout.Token);
         await using var command = new NpgsqlCommand("SELECT 1", connection);
         (await command.ExecuteScalarAsync(timeout.Token)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task RefusesConnectionsWhenAuthenticationSlotsAreFull()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var stalled = new List<TcpClient>();
+        try
+        {
+            for (var i = 0; i < 16; i++)
+            {
+                var tcp = new TcpClient();
+                stalled.Add(tcp);
+                await tcp.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+                var stream = tcp.GetStream();
+                await stream.WriteAsync(new byte[] { 0, 0, 0, 8, 4, 210, 22, 47 }, timeout.Token);
+                var reply = new byte[1];
+                await stream.ReadExactlyAsync(reply, timeout.Token);
+                reply[0].Should().Be((byte)'N');
+            }
+
+            using var overflow = new TcpClient();
+            await overflow.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+            (await overflow.GetStream().ReadAsync(new byte[1], timeout.Token)).Should().Be(0);
+        }
+        finally
+        {
+            foreach (var tcp in stalled)
+                tcp.Dispose();
+        }
     }
 
     [Fact]
