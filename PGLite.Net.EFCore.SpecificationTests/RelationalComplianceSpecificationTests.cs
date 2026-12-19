@@ -37,7 +37,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Query.OperatorsProceduralQueryTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.PrecompiledQueryRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.PrecompiledSqlPregenerationQueryRelationalTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.SqlQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.TPCGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.TPTGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.UdfDbFunctionTestBase<>),
