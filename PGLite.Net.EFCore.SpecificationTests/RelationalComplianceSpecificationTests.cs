@@ -25,7 +25,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.LazyLoadProxyTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.OptimisticConcurrencyTestBase<,>),
         typeof(Microsoft.EntityFrameworkCore.AdHocMiscellaneousQueryTestBase),
-        typeof(Microsoft.EntityFrameworkCore.SaveChangesInterceptionTestBase),
         typeof(Microsoft.EntityFrameworkCore.StoreGeneratedTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Types.TypeTestBase<,>),
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelTestBase),
