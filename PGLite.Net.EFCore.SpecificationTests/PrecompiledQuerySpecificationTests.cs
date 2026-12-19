@@ -1,12 +1,31 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Npgsql;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
-using Xunit.Abstractions;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace PGLiteNet.SpecificationTests;
+
+public sealed class PrecompiledQuerySpecificationTests(
+    PrecompiledQuerySpecificationTests.PGLiteFixture fixture, ITestOutputHelper output)
+    : PrecompiledQueryRelationalTestBase(fixture, output), IClassFixture<PrecompiledQuerySpecificationTests.PGLiteFixture>
+{
+    public sealed class PGLiteFixture : PrecompiledQueryRelationalFixture
+    {
+        protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.Instance;
+
+        public override PrecompiledQueryTestHelpers PrecompiledQueryTestHelpers => PGLitePrecompiledQueryTestHelpers.Instance;
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            base.ConfigureConventions(configurationBuilder);
+            configurationBuilder.Properties<DateTime>().HaveColumnType("timestamp without time zone");
+        }
+    }
+}
 
 public sealed class AdHocPrecompiledQuerySpecificationTests(ITestOutputHelper output)
     : AdHocPrecompiledQueryRelationalTestBase(null!, output)

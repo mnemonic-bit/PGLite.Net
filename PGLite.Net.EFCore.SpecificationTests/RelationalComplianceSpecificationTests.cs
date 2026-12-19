@@ -34,7 +34,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Query.JsonQueryRelationalTestBase<>),
         // The upstream procedural tests have no discovery attributes and run indefinitely when invoked.
         typeof(Microsoft.EntityFrameworkCore.Query.OperatorsProceduralQueryTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.PrecompiledQueryRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.TPCGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.TPTGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.UdfDbFunctionTestBase<>),
