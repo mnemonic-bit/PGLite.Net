@@ -103,6 +103,8 @@ db.SaveToDisk(); // Hybrid mode only; all transactions must be finished.
 ```
 
 For ADO.NET, call `db.GetNpgsqlDataSource()` and open an Npgsql connection.
+Getting the data source (including through `UsePGLite`) starts the embedded
+database if it isn't running yet.
 Dispose contexts and connections normally; dispose `db` to stop the endpoint
 and dispose its data source.
 

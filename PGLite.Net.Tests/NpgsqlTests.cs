@@ -9,6 +9,26 @@ namespace PGLiteNet;
 public sealed class NpgsqlTests
 {
     [Fact]
+    public void StartsPostgresBeforeOpeningTheFirstConnection()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var db = new PGLite(PGLiteStorage.Disk(directory.FullName));
+            var versionFile = Path.Combine(directory.FullName, "pgdata", "PG_VERSION");
+            File.Exists(versionFile).Should().BeFalse();
+
+            db.GetNpgsqlDataSource();
+
+            File.Exists(versionFile).Should().BeTrue();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task EnlistsNpgsqlCommandsInTheAmbientTransaction()
     {
         using var db = new PGLite();

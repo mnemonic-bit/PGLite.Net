@@ -22,9 +22,10 @@ internal sealed class PGLiteWireBridge : IDisposable
     internal PGLiteWireBridge(PGLite database)
     {
         _database = database;
-        _listener.Start();
         try
         {
+            database.LoadWasm();
+            _listener.Start();
             var settings = new NpgsqlConnectionStringBuilder
             {
                 Host = IPAddress.Loopback.ToString(),
