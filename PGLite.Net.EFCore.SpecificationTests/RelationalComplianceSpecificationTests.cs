@@ -34,7 +34,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.ModelBuilding101TestBase),
         typeof(Microsoft.EntityFrameworkCore.MonsterFixupTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.MusicStoreTestBase<>),
-        typeof(Microsoft.EntityFrameworkCore.NotificationEntitiesTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.OptimisticConcurrencyTestBase<,>),
         typeof(Microsoft.EntityFrameworkCore.QueryExpressionInterceptionTestBase),
         typeof(Microsoft.EntityFrameworkCore.AdHocMiscellaneousQueryTestBase),
