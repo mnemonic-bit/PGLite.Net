@@ -82,11 +82,44 @@ replacement. If a lock still blocks replacement after a brief retry, saving
 throws and leaves the previous archive unchanged.
 Temporary tables and other session state are not part of the persistence guarantee.
 
+## Entity Framework Core and Npgsql
+
+Reference `PGLite.Net.EntityFrameworkCore` for EF Core, or just
+`PGLite.Net.Npgsql` for ADO.NET. Both use the stock Npgsql provider and a private,
+password-protected loopback endpoint owned by the `PGLite` instance.
+
+```csharp
+using Microsoft.EntityFrameworkCore;
+using PGLiteNet;
+
+using var db = new PGLite(PGLiteStorage.Hybrid("./database.tar.gz"));
+var options = new DbContextOptionsBuilder<AppDbContext>().UsePGLite(db).Options;
+using (var context = new AppDbContext(options))
+{
+    await context.Database.EnsureCreatedAsync();
+    // Use the context and call SaveChangesAsync as with PostgreSQL.
+}
+db.SaveToDisk(); // Hybrid mode only; all transactions must be finished.
+```
+
+For ADO.NET, call `db.GetNpgsqlDataSource()` and open an Npgsql connection.
+Dispose contexts and connections normally; dispose `db` to stop the endpoint
+and dispose its data source.
+
+Only one physical connection can use the embedded session at a time, so
+pooling is disabled and another connection waits until the first closes
+(subject to Npgsql's connection timeout). Don't hold a connection open while
+waiting for another. Close it before using the direct `db.Query()` API.
+The bridge resets session state between clients. It serves only the embedded
+database, uses no TLS, and doesn't support server-side cancellation or
+streaming COPY. A client timeout does not guarantee PostgreSQL stopped the
+statement.
+
 ## Limitations
 
 - Disk and hybrid storage do not support tablespaces outside PGDATA.
-- Queries use PostgreSQL's simple query protocol: no parameter binding, and all values
-  are returned as text.
+- The direct `Query` API uses PostgreSQL's simple query protocol: no parameter
+  binding, and all values are returned as text. Use Npgsql for typed parameters.
 - PostgreSQL runs in single-user mode, so an instance serves one caller at a time.
 
 ## Building and testing
@@ -104,6 +137,8 @@ dotnet test PGLite.Net.Tests
 | `PGLite.Net/Protocol/` | PostgreSQL wire protocol encoding and result types |
 | `PGLite.Net/Binding/` | Wasmtime host: Emscripten syscalls, virtual file system, module linking |
 | `PGLite.Net/WASM/` | `pglite.wasm` and its file system image `pglite.data` |
+| `PGLite.Net.Npgsql/` | In-process wire bridge and Npgsql data source |
+| `PGLite.Net.EntityFrameworkCore/` | EF Core `UsePGLite` options extension |
 | `PGLite.Net.Tests/` | xUnit tests |
 
 ## License

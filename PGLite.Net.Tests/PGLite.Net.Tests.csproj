@@ -18,6 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\PGLite.Net.EntityFrameworkCore\PGLite.Net.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\PGLite.Net\PGLite.Net.csproj" />
   </ItemGroup>
 

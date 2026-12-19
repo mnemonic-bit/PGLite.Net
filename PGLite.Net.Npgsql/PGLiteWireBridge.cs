@@ -1,0 +1,200 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using Npgsql;
+
+namespace PGLiteNet;
+
+internal sealed class PGLiteWireBridge : IDisposable
+{
+    private const string DatabaseName = "template1";
+    private const string UserName = "postgres";
+    private const int MaxFrameLength = 64 * 1024 * 1024;
+    private readonly PGLite _database;
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly CancellationTokenSource _stopping = new();
+    private readonly string _password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private readonly Task _server;
+
+    internal PGLiteWireBridge(PGLite database)
+    {
+        _database = database;
+        _listener.Start();
+        try
+        {
+            var settings = new NpgsqlConnectionStringBuilder
+            {
+                Host = IPAddress.Loopback.ToString(),
+                Port = ((IPEndPoint)_listener.LocalEndpoint).Port,
+                Database = DatabaseName,
+                Username = UserName,
+                Password = _password,
+                SslMode = SslMode.Disable,
+                GssEncryptionMode = GssEncryptionMode.Disable,
+                Pooling = false,
+                Enlist = false,
+                CancellationTimeout = -1,
+            };
+            DataSource = NpgsqlDataSource.Create(settings.ConnectionString);
+            _server = Task.Run(ServeAsync);
+        }
+        catch
+        {
+            _listener.Stop();
+            _stopping.Dispose();
+            throw;
+        }
+    }
+
+    internal NpgsqlDataSource DataSource { get; }
+
+    private async Task ServeAsync()
+    {
+        var stopping = _stopping.Token;
+        while (!stopping.IsCancellationRequested)
+        {
+            try
+            {
+                using var client = await _listener.AcceptTcpClientAsync(stopping).ConfigureAwait(false);
+                client.NoDelay = true;
+                await ServeClientAsync(client.GetStream(), stopping).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+            catch (Exception error) when (error is IOException or SocketException or OperationCanceledException)
+            {
+            }
+        }
+    }
+
+    private async Task ServeClientAsync(NetworkStream stream, CancellationToken stopping)
+    {
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        startup.CancelAfter(TimeSpan.FromSeconds(15));
+        if (!await AuthenticateAsync(stream, startup.Token).ConfigureAwait(false)) return;
+
+        PGLite.WireSession session;
+        try
+        {
+            session = _database.OpenWireSession();
+        }
+        catch (InvalidOperationException)
+        {
+            await WriteErrorAsync(stream, "55000", "The embedded PostgreSQL session is unavailable.", stopping)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        using (session)
+        {
+            await stream.WriteAsync(Message('R', [0, 0, 0, 0]), stopping).ConfigureAwait(false);
+            foreach (var parameter in session.Parameters)
+                await stream.WriteAsync(Message('S', Encoding.UTF8.GetBytes($"{parameter[0]}\0{parameter[1]}\0")), stopping)
+                    .ConfigureAwait(false);
+            await stream.WriteAsync(Message('Z', [(byte)'I']), stopping).ConfigureAwait(false);
+
+            while (await ReadMessageAsync(stream, true, MaxFrameLength, stopping).ConfigureAwait(false) is { } frame)
+            {
+                if (frame[0] == 'X') return;
+                if (frame[0] is not ((byte)'Q' or (byte)'P' or (byte)'B' or (byte)'D' or
+                    (byte)'E' or (byte)'C' or (byte)'H' or (byte)'S')) return;
+                var response = session.Execute(frame);
+                if (response.Length > 0)
+                    await stream.WriteAsync(response, stopping).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<bool> AuthenticateAsync(NetworkStream stream, CancellationToken cancellation)
+    {
+        byte[]? packet;
+        while ((packet = await ReadMessageAsync(stream, false, 10_000, cancellation).ConfigureAwait(false)) is { Length: >= 8 })
+        {
+            var code = BinaryPrimitives.ReadInt32BigEndian(packet.AsSpan(4));
+            if (packet.Length == 8 && code is 80877103 or 80877104)
+            {
+                await stream.WriteAsync(new byte[] { (byte)'N' }, cancellation).ConfigureAwait(false);
+                continue;
+            }
+            if (code != 196608) return false;
+            break;
+        }
+        if (packet is not { Length: > 8 }) return false;
+
+        await stream.WriteAsync(Message('R', [0, 0, 0, 3]), cancellation).ConfigureAwait(false);
+        var password = await ReadMessageAsync(stream, true, 1024, cancellation).ConfigureAwait(false);
+        if (password is not { Length: > 5 } || password[0] != 'p' ||
+            !CryptographicOperations.FixedTimeEquals(password.AsSpan(5), Encoding.ASCII.GetBytes(_password + "\0")))
+        {
+            await WriteErrorAsync(stream, "28P01", "Invalid PGLite bridge password.", cancellation).ConfigureAwait(false);
+            return false;
+        }
+
+        var settings = Encoding.UTF8.GetString(packet, 8, packet.Length - 8).Split('\0');
+        string? user = null;
+        string? database = null;
+        for (var i = 0; i + 1 < settings.Length && settings[i].Length > 0; i += 2)
+        {
+            if (settings[i] == "user") user = settings[i + 1];
+            if (settings[i] == "database") database = settings[i + 1];
+        }
+        if (user != UserName || database != DatabaseName)
+        {
+            await WriteErrorAsync(stream, "28000", "This PGLite bridge serves only its configured user and database.", cancellation)
+                .ConfigureAwait(false);
+            return false;
+        }
+        return true;
+    }
+
+    private static async ValueTask<byte[]?> ReadMessageAsync(
+        NetworkStream stream, bool tagged, int maxLength, CancellationToken cancellation)
+    {
+        var offset = tagged ? 1 : 0;
+        var header = new byte[4 + offset];
+        if (await stream.ReadAsync(header.AsMemory(0, 1), cancellation).ConfigureAwait(false) == 0) return null;
+        await stream.ReadExactlyAsync(header.AsMemory(1), cancellation).ConfigureAwait(false);
+        var length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(offset));
+        if (length < 4 || length > maxLength)
+            throw new InvalidDataException("Invalid PostgreSQL request frame length.");
+        var frame = new byte[offset + length];
+        header.CopyTo(frame, 0);
+        await stream.ReadExactlyAsync(frame.AsMemory(header.Length), cancellation).ConfigureAwait(false);
+        return frame;
+    }
+
+    private static byte[] Message(char tag, ReadOnlySpan<byte> body)
+    {
+        var frame = new byte[5 + body.Length];
+        frame[0] = (byte)tag;
+        BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(1), sizeof(int) + body.Length);
+        body.CopyTo(frame.AsSpan(5));
+        return frame;
+    }
+
+    private static ValueTask WriteErrorAsync(NetworkStream stream, string code, string message, CancellationToken cancellation) =>
+        stream.WriteAsync(Message('E', Encoding.UTF8.GetBytes($"SFATAL\0VFATAL\0C{code}\0M{message}\0\0")), cancellation);
+
+    public void Dispose()
+    {
+        _stopping.Cancel();
+        try
+        {
+            _server.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _listener.Stop();
+            _stopping.Dispose();
+            DataSource.Dispose();
+        }
+    }
+}

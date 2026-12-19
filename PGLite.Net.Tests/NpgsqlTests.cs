@@ -1,0 +1,101 @@
+using System.Net;
+using System.Net.Sockets;
+using AwesomeAssertions;
+using Npgsql;
+
+namespace PGLiteNet;
+
+public sealed class NpgsqlTests
+{
+    [Fact]
+    public async Task BindsParametersAndCommitsOrRollsBackTransactions()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        db.GetNpgsqlDataSource().Should().BeSameAs(dataSource);
+
+        await using (var connection = await dataSource.OpenConnectionAsync())
+        {
+            await using var create = new NpgsqlCommand("CREATE TABLE items (id int, label text)", connection);
+            await create.ExecuteNonQueryAsync();
+
+            await using var insert = new NpgsqlCommand("INSERT INTO items VALUES ($1, $2)", connection);
+            insert.Parameters.Add(new() { Value = 42 });
+            insert.Parameters.Add(new() { Value = "café'; DROP TABLE items; --" });
+            await insert.PrepareAsync();
+
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                insert.Transaction = transaction;
+                (await insert.ExecuteNonQueryAsync()).Should().Be(1);
+                await transaction.RollbackAsync();
+            }
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                insert.Transaction = transaction;
+                (await insert.ExecuteNonQueryAsync()).Should().Be(1);
+                await transaction.CommitAsync();
+            }
+
+            await using var select = new NpgsqlCommand("SELECT label FROM items WHERE id = @id", connection);
+            select.Parameters.AddWithValue("id", 42);
+            await using var reader = await select.ExecuteReaderAsync();
+            (await reader.ReadAsync()).Should().BeTrue();
+            reader.GetString(0).Should().Be("café'; DROP TABLE items; --");
+            (await reader.ReadAsync()).Should().BeFalse();
+        }
+    }
+
+    [Fact]
+    public async Task WaitsForThePreviousClientAndResetsItsSession()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        await using var first = await dataSource.OpenConnectionAsync();
+        await using var setup = new NpgsqlCommand("""
+            CREATE TABLE items (id int);
+            CREATE TEMP TABLE private_items (id int);
+            SET search_path TO pg_catalog
+            """, first);
+        await setup.ExecuteNonQueryAsync();
+        setup.CommandText = "BEGIN; INSERT INTO public.items VALUES (1)";
+        await setup.ExecuteNonQueryAsync();
+
+        var directQuery = () => db.Query("SELECT 1");
+        directQuery.Should().Throw<InvalidOperationException>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var waiting = dataSource.OpenConnectionAsync(timeout.Token).AsTask();
+        (await Task.WhenAny(waiting, Task.Delay(150, timeout.Token))).Should().NotBeSameAs(waiting);
+
+        await first.CloseAsync();
+        await using var second = await waiting;
+        await using var check = new NpgsqlCommand("""
+            SELECT count(*) = 0 AND to_regclass('private_items') IS NULL
+            FROM items
+            """, second);
+        (await check.ExecuteScalarAsync()).Should().Be(true);
+    }
+
+    [Fact]
+    public async Task RefusesSslAndRejectsUnauthenticatedClients()
+    {
+        using var db = new PGLite();
+        var settings = new NpgsqlConnectionStringBuilder(db.GetNpgsqlDataSource().ConnectionString);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using (var tcp = new TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+            var stream = tcp.GetStream();
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 8 }, timeout.Token);
+            await stream.WriteAsync(new byte[] { 4, 210, 22, 47 }, timeout.Token);
+            var reply = new byte[1];
+            await stream.ReadExactlyAsync(reply, timeout.Token);
+            reply[0].Should().Be((byte)'N');
+        }
+
+        settings.Password = "wrong password";
+        await using var client = new NpgsqlConnection(settings.ConnectionString);
+        var login = () => client.OpenAsync(timeout.Token);
+        (await login.Should().ThrowAsync<PostgresException>()).Which.SqlState.Should().Be("28P01");
+    }
+}
