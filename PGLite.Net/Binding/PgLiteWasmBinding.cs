@@ -1,768 +1,350 @@
-﻿using Wasmtime;
+using System.Text;
+using Wasmtime;
 
-namespace PGLiteNet.Binding
+namespace PGLiteNet.Binding;
+
+internal sealed class PgLiteWasmBinding : IDisposable
 {
-    internal class PgLiteWasmBinding
+    private const int MemoryBase = 1024, TableBase = 1, StackSize = 65536;
+    private readonly Engine _engine;
+    private readonly Store _store;
+    private readonly EmscriptenVfs _vfs;
+    private readonly Global _stack;
+    private readonly Global _heap;
+    private readonly Dictionary<(string Module, string Name), Function> _hostFunctions = [];
+    private readonly Dictionary<int, SideModule> _handles = [];
+    private readonly Dictionary<string, SideModule> _libraries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _functionAddresses = new(StringComparer.Ordinal);
+    private readonly Instance _instance;
+    private readonly Memory _memory;
+    private readonly Table _table;
+    private readonly EmscriptenSyscalls _syscalls;
+    private byte[] _request = [];
+    private int _requestOffset;
+    private readonly MemoryStream _response = new();
+
+    private sealed class LongJump : Exception;
+    private sealed class ProcessExit(int status) : Exception($"PostgreSQL exited with status {status}.")
     {
-
-        public PgLiteWasmBinding(string wasmFileName)
-        {
-            _engine = new Engine();
-            _module = Module.FromFile(_engine, "pglite.wasm");
-
-            _store = new Store(_engine);
-            _linker = new Linker(_engine);
-
-            LinkModule();
-
-            _instance = _linker.Instantiate(_store, _module);
-        }
-
-        public Instance Instance => _instance;
-
-
-        private Engine _engine;
-        private Module _module;
-        private Linker _linker;
-        private Store _store;
-        private Instance _instance;
-
-
-        private void LinkModule()
-        {
-            LinkGlobalImports();
-            LinkMemoryImports();
-            LinkTableImports();
-            LinkFunctionImports();
-        }
-
-        private void LinkGlobalImports()
-        {
-            var memoryBaseGlobal = new Global(_store, ValueKind.Int32, 0, Mutability.Immutable); // initial value 0, mutable
-            _linker.Define("env", "__memory_base", memoryBaseGlobal);
-
-            var stackPointerGlobal = new Global(_store, ValueKind.Int32, 0, Mutability.Mutable); // initial value 0, mutable
-            _linker.Define("env", "__stack_pointer", stackPointerGlobal);
-
-            var tableBaseGlobal = new Global(_store, ValueKind.Int32, 0, Mutability.Immutable); // initial value 0, mutable
-            _linker.Define("env", "__table_base", tableBaseGlobal);
-
-            var heapBaseGlobal = new Global(_store, ValueKind.Int32, 0, Mutability.Mutable); // initial value 0, mutable
-            _linker.Define("GOT.mem", "__heap_base", heapBaseGlobal);
-        }
-
-        private void LinkMemoryImports()
-        {
-            var memory = new Memory(_store, 256, 32768, false);
-            _linker.Define("env", "memory", memory);
-        }
-
-        private void LinkTableImports()
-        {
-            var table = new Table(_store, TableKind.FuncRef, null, 5608, 4294967295);
-            _linker.Define("env", "__indirect_function_table", table);
-        }
-
-        #region Callbacks
-        private void EnvInvokeIiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeVCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeJCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeICallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvExitCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvGetaddrinfoCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeVjiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvEmscriptenForceExitCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvEmscriptenAsmConstIntCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvGetnameinfoCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeJiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeJiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeJiiiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeJiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiiiiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiijiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeVijijiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeVijiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIijiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiiiiiiiiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiijCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeVjCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViijiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeVijCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIjCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiijiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiijCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeVidCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIjiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViijiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiijiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViijiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViijCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeJiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeViiiiiiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvAssertFailCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeDiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIdCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIjiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvInvokeIiiiiiiiiiiCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1EnvironSizesGetCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1EnvironGetCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1ProcExitCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvAbortJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallFaccessatCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallChdirCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallChmodCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1ClockTimeGetCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1FdCloseCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallDupCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallDup3Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvDlopenJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvDlsymJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvEmscriptenDateNowCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallFdatasyncCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallOpenatCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallFcntl64Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallIoctlCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1FdWriteCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1FdReadCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallFstat64Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallStat64Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallNewfstatatCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallLstat64Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1FdSyncCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallFtruncate64Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallGetcwdCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1FdFdstatGetCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvEmscriptenGetNowCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1FdSeekCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallMkdiratCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvTzsetJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvLocaltimeJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvGmtimeJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvMunmapJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvMmapJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallPipeCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallFadvise64Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallFallocateCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1FdPreadCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void WasiSnapshotPreview1FdPwriteCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvEmscriptenRuntimeKeepaliveClearCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvCallSighandlerCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallGetdents64Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallReadlinkatCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallUnlinkatCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallRmdirCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallRenameatCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallNewselectCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSetitimerJsCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallSymlinkatCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvEmscriptenSystemCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallTruncate64Callback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvEmscriptenResizeHeapCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvEmscriptenThrowLongjmpCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallBindCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallRecvfromCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallSendtoCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-
-        private void EnvSyscallSocketCallback(Caller caller, ReadOnlySpan<ValueBox> arguments, Span<ValueBox> results)
-        {
-            throw new NotImplementedException();
-        }
-        #endregion Callbacks
-
-        private void LinkFunctionImports()
-        {
-            _linker.Define("env", "invoke_iii", Function.FromCallback(_store, EnvInvokeIiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_viiii", Function.FromCallback(_store, EnvInvokeViiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_vi", Function.FromCallback(_store, EnvInvokeViCallback, [ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_v", Function.FromCallback(_store, EnvInvokeVCallback, [ValueKind.Int32], []));
-            _linker.Define("env", "invoke_j", Function.FromCallback(_store, EnvInvokeJCallback, [ValueKind.Int32], [ValueKind.Int64]));
-            _linker.Define("env", "invoke_viiiiii", Function.FromCallback(_store, EnvInvokeViiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_vii", Function.FromCallback(_store, EnvInvokeViiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_iiiiii", Function.FromCallback(_store, EnvInvokeIiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_i", Function.FromCallback(_store, EnvInvokeICallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_ii", Function.FromCallback(_store, EnvInvokeIiCallback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_viii", Function.FromCallback(_store, EnvInvokeViiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "exit", Function.FromCallback(_store, EnvExitCallback, [ValueKind.Int32], []));
-            _linker.Define("env", "getaddrinfo", Function.FromCallback(_store, EnvGetaddrinfoCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_vji", Function.FromCallback(_store, EnvInvokeVjiCallback, [ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_iiii", Function.FromCallback(_store, EnvInvokeIiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_iiiiiiii", Function.FromCallback(_store, EnvInvokeIiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_iiiii", Function.FromCallback(_store, EnvInvokeIiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_viiiiiiiii", Function.FromCallback(_store, EnvInvokeViiiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "emscripten_force_exit", Function.FromCallback(_store, EnvEmscriptenForceExitCallback, [ValueKind.Int32], []));
-            _linker.Define("env", "emscripten_asm_const_int", Function.FromCallback(_store, EnvEmscriptenAsmConstIntCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "getnameinfo", Function.FromCallback(_store, EnvGetnameinfoCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_viiiii", Function.FromCallback(_store, EnvInvokeViiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_jii", Function.FromCallback(_store, EnvInvokeJiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int64]));
-            _linker.Define("env", "invoke_ji", Function.FromCallback(_store, EnvInvokeJiCallback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int64]));
-            _linker.Define("env", "invoke_jiiiiiiiii", Function.FromCallback(_store, EnvInvokeJiiiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int64]));
-            _linker.Define("env", "invoke_jiiiiii", Function.FromCallback(_store, EnvInvokeJiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int64]));
-            _linker.Define("env", "invoke_iiiiiiiiiiiiii", Function.FromCallback(_store, EnvInvokeIiiiiiiiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_iiiijii", Function.FromCallback(_store, EnvInvokeIiiijiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_vijiji", Function.FromCallback(_store, EnvInvokeVijijiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_viji", Function.FromCallback(_store, EnvInvokeVijiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_iiji", Function.FromCallback(_store, EnvInvokeIijiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_iiiiiiiii", Function.FromCallback(_store, EnvInvokeIiiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_iiiiiiiiiiiiiiiiii", Function.FromCallback(_store, EnvInvokeIiiiiiiiiiiiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_iiiij", Function.FromCallback(_store, EnvInvokeIiiijCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_iiiiiii", Function.FromCallback(_store, EnvInvokeIiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_vj", Function.FromCallback(_store, EnvInvokeVjCallback, [ValueKind.Int32, ValueKind.Int64], []));
-            _linker.Define("env", "invoke_iiiiiiiiii", Function.FromCallback(_store, EnvInvokeIiiiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_viiji", Function.FromCallback(_store, EnvInvokeViijiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_viiiiiiii", Function.FromCallback(_store, EnvInvokeViiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_vij", Function.FromCallback(_store, EnvInvokeVijCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int64], []));
-            _linker.Define("env", "invoke_ij", Function.FromCallback(_store, EnvInvokeIjCallback, [ValueKind.Int32, ValueKind.Int64], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_viiiiiii", Function.FromCallback(_store, EnvInvokeViiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_viiiji", Function.FromCallback(_store, EnvInvokeViiijiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_iiij", Function.FromCallback(_store, EnvInvokeIiijCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_vid", Function.FromCallback(_store, EnvInvokeVidCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Float64], []));
-            _linker.Define("env", "invoke_ijiiiiii", Function.FromCallback(_store, EnvInvokeIjiiiiiiCallback, [ValueKind.Int32, ValueKind.Int64, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_viijii", Function.FromCallback(_store, EnvInvokeViijiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_iiiiiji", Function.FromCallback(_store, EnvInvokeIiiiijiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_viijiiii", Function.FromCallback(_store, EnvInvokeViijiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_viij", Function.FromCallback(_store, EnvInvokeViijCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64], []));
-            _linker.Define("env", "invoke_jiiii", Function.FromCallback(_store, EnvInvokeJiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int64]));
-            _linker.Define("env", "invoke_viiiiiiiiiiii", Function.FromCallback(_store, EnvInvokeViiiiiiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "__assert_fail", Function.FromCallback(_store, EnvAssertFailCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "invoke_di", Function.FromCallback(_store, EnvInvokeDiCallback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Float64]));
-            _linker.Define("env", "invoke_id", Function.FromCallback(_store, EnvInvokeIdCallback, [ValueKind.Int32, ValueKind.Float64], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_ijiiiii", Function.FromCallback(_store, EnvInvokeIjiiiiiCallback, [ValueKind.Int32, ValueKind.Int64, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "invoke_iiiiiiiiiii", Function.FromCallback(_store, EnvInvokeIiiiiiiiiiiCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "environ_sizes_get", Function.FromCallback(_store, WasiSnapshotPreview1EnvironSizesGetCallback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "environ_get", Function.FromCallback(_store, WasiSnapshotPreview1EnvironGetCallback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "proc_exit", Function.FromCallback(_store, WasiSnapshotPreview1ProcExitCallback, [ValueKind.Int32], []));
-            _linker.Define("env", "_abort_js", Function.FromCallback(_store, EnvAbortJsCallback, [], []));
-            _linker.Define("env", "__syscall_faccessat", Function.FromCallback(_store, EnvSyscallFaccessatCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_chdir", Function.FromCallback(_store, EnvSyscallChdirCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_chmod", Function.FromCallback(_store, EnvSyscallChmodCallback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "clock_time_get", Function.FromCallback(_store, WasiSnapshotPreview1ClockTimeGetCallback, [ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "fd_close", Function.FromCallback(_store, WasiSnapshotPreview1FdCloseCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_dup", Function.FromCallback(_store, EnvSyscallDupCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_dup3", Function.FromCallback(_store, EnvSyscallDup3Callback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "_dlopen_js", Function.FromCallback(_store, EnvDlopenJsCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "_dlsym_js", Function.FromCallback(_store, EnvDlsymJsCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "emscripten_date_now", Function.FromCallback(_store, EnvEmscriptenDateNowCallback, [], [ValueKind.Float64]));
-            _linker.Define("env", "__syscall_fdatasync", Function.FromCallback(_store, EnvSyscallFdatasyncCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_openat", Function.FromCallback(_store, EnvSyscallOpenatCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_fcntl64", Function.FromCallback(_store, EnvSyscallFcntl64Callback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_ioctl", Function.FromCallback(_store, EnvSyscallIoctlCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "fd_write", Function.FromCallback(_store, WasiSnapshotPreview1FdWriteCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "fd_read", Function.FromCallback(_store, WasiSnapshotPreview1FdReadCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_fstat64", Function.FromCallback(_store, EnvSyscallFstat64Callback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_stat64", Function.FromCallback(_store, EnvSyscallStat64Callback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_newfstatat", Function.FromCallback(_store, EnvSyscallNewfstatatCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_lstat64", Function.FromCallback(_store, EnvSyscallLstat64Callback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "fd_sync", Function.FromCallback(_store, WasiSnapshotPreview1FdSyncCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_ftruncate64", Function.FromCallback(_store, EnvSyscallFtruncate64Callback, [ValueKind.Int32, ValueKind.Int64], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_getcwd", Function.FromCallback(_store, EnvSyscallGetcwdCallback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "fd_fdstat_get", Function.FromCallback(_store, WasiSnapshotPreview1FdFdstatGetCallback, [ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "emscripten_get_now", Function.FromCallback(_store, EnvEmscriptenGetNowCallback, [], [ValueKind.Float64]));
-            _linker.Define("wasi_snapshot_preview1", "fd_seek", Function.FromCallback(_store, WasiSnapshotPreview1FdSeekCallback, [ValueKind.Int32, ValueKind.Int64, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_mkdirat", Function.FromCallback(_store, EnvSyscallMkdiratCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "_tzset_js", Function.FromCallback(_store, EnvTzsetJsCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "_localtime_js", Function.FromCallback(_store, EnvLocaltimeJsCallback, [ValueKind.Int64, ValueKind.Int32], []));
-            _linker.Define("env", "_gmtime_js", Function.FromCallback(_store, EnvGmtimeJsCallback, [ValueKind.Int64, ValueKind.Int32], []));
-            _linker.Define("env", "_munmap_js", Function.FromCallback(_store, EnvMunmapJsCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64], [ValueKind.Int32]));
-            _linker.Define("env", "_mmap_js", Function.FromCallback(_store, EnvMmapJsCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_pipe", Function.FromCallback(_store, EnvSyscallPipeCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_fadvise64", Function.FromCallback(_store, EnvSyscallFadvise64Callback, [ValueKind.Int32, ValueKind.Int64, ValueKind.Int64, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_fallocate", Function.FromCallback(_store, EnvSyscallFallocateCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int64], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "fd_pread", Function.FromCallback(_store, WasiSnapshotPreview1FdPreadCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("wasi_snapshot_preview1", "fd_pwrite", Function.FromCallback(_store, WasiSnapshotPreview1FdPwriteCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int64, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "_emscripten_runtime_keepalive_clear", Function.FromCallback(_store, EnvEmscriptenRuntimeKeepaliveClearCallback, [], []));
-            _linker.Define("env", "__call_sighandler", Function.FromCallback(_store, EnvCallSighandlerCallback, [ValueKind.Int32, ValueKind.Int32], []));
-            _linker.Define("env", "__syscall_getdents64", Function.FromCallback(_store, EnvSyscallGetdents64Callback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_readlinkat", Function.FromCallback(_store, EnvSyscallReadlinkatCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_unlinkat", Function.FromCallback(_store, EnvSyscallUnlinkatCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_rmdir", Function.FromCallback(_store, EnvSyscallRmdirCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_renameat", Function.FromCallback(_store, EnvSyscallRenameatCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall__newselect", Function.FromCallback(_store, EnvSyscallNewselectCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "_setitimer_js", Function.FromCallback(_store, EnvSetitimerJsCallback, [ValueKind.Int32, ValueKind.Float64], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_symlinkat", Function.FromCallback(_store, EnvSyscallSymlinkatCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "_emscripten_system", Function.FromCallback(_store, EnvEmscriptenSystemCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_truncate64", Function.FromCallback(_store, EnvSyscallTruncate64Callback, [ValueKind.Int32, ValueKind.Int64], [ValueKind.Int32]));
-            _linker.Define("env", "emscripten_resize_heap", Function.FromCallback(_store, EnvEmscriptenResizeHeapCallback, [ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "_emscripten_throw_longjmp", Function.FromCallback(_store, EnvEmscriptenThrowLongjmpCallback, [], []));
-            _linker.Define("env", "__syscall_bind", Function.FromCallback(_store, EnvSyscallBindCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_recvfrom", Function.FromCallback(_store, EnvSyscallRecvfromCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_sendto", Function.FromCallback(_store, EnvSyscallSendtoCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-            _linker.Define("env", "__syscall_socket", Function.FromCallback(_store, EnvSyscallSocketCallback, [ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32, ValueKind.Int32], [ValueKind.Int32]));
-        }
+        public int Status { get; } = status;
+    }
+    private sealed record SideModule(Module Module, Instance Instance, int Base);
+
+    public PgLiteWasmBinding(string directory)
+    {
+        var wasm = File.ReadAllBytes(Path.Combine(directory, "pglite.wasm"));
+        _vfs = new(Path.Combine(directory, "pglite.data"), Path.Combine(directory, "pglite.data.manifest.json"));
+        _engine = new Engine();
+        _store = new Store(_engine);
+
+        try
+        {
+            var layout = DylinkLayout.Read(wasm);
+            var stackTop = Align(MemoryBase + layout.MemorySize + StackSize, 16);
+            _memory = new Memory(_store, 256, 32768, false);
+            _table = new Table(_store, TableKind.FuncRef, null, (uint)(TableBase + layout.TableSize), uint.MaxValue);
+            _stack = new Global(_store, ValueKind.Int32, stackTop, Mutability.Mutable);
+            _heap = new Global(_store, ValueKind.Int32, stackTop, Mutability.Mutable);
+            _syscalls = new EmscriptenSyscalls(_memory, _vfs, InvokeInt, InvokeVoid);
+            using var module = Module.FromBytes(_engine, "pglite.wasm", wasm);
+            using var linker = new Linker(_engine);
+            Link(module, linker, MemoryBase, TableBase);
+            _instance = linker.Instantiate(_store, module);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public void Boot()
+    {
+        try
+        {
+            InvokeVoid("__wasm_apply_data_relocs", []);
+            InvokeVoid("__wasm_call_ctors", []);
+            RunMain();
+            var read = AddFunction(Function.FromCallback(_store, (int pointer, int maxLength) =>
+            {
+                var count = Math.Min(maxLength, _request.Length - _requestOffset);
+                _request.AsSpan(_requestOffset, count).CopyTo(_memory.GetSpan(pointer, count));
+                _requestOffset += count;
+                return count;
+            }));
+            var write = AddFunction(Function.FromCallback(_store, (int pointer, int length) =>
+            {
+                _response.Write(_memory.GetSpan(pointer, length));
+                return length;
+            }));
+            InvokeVoid("set_read_write_cbs", [read, write]);
+            var status = InvokeInt("pgl_initdb", []);
+            if ((status & 3) != 2)
+                throw new InvalidOperationException($"pgl_initdb failed with flags 0x{status:x}.");
+            InvokeVoid("pgl_backend", []);
+        }
+        catch (Exception e)
+        {
+            throw new InvalidOperationException($"Could not boot PGlite. PostgreSQL output:\n{_vfs.Diagnostics}", e);
+        }
+    }
+
+    public byte[] ExecProtocol(ReadOnlySpan<byte> message)
+    {
+        if (message.IsEmpty) throw new ArgumentException("A PostgreSQL wire message cannot be empty.", nameof(message));
+
+        _request = message.ToArray();
+        _requestOffset = 0;
+        _response.SetLength(0);
+        try
+        {
+            InvokeVoid("interactive_one", [message.Length, message[0]]);
+            return _response.ToArray();
+        }
+        finally
+        {
+            _request = [];
+            _requestOffset = 0;
+            _response.SetLength(0);
+        }
+    }
+
+    private void RunMain()
+    {
+        string[] args = ["/tmp/pglite/bin/postgres", "PGDATA=/tmp/pglite/base", "PREFIX=/tmp/pglite",
+            "PGUSER=postgres", "PGDATABASE=template1", "MODE=REACT", "REPL=N"];
+        try
+        {
+            var argv = InvokeInt("malloc", [(args.Length + 1) * sizeof(int)]);
+            for (var i = 0; i < args.Length; i++)
+            {
+                var bytes = Encoding.UTF8.GetBytes(args[i] + '\0');
+                var pointer = InvokeInt("malloc", [bytes.Length]);
+                bytes.CopyTo(_memory.GetSpan(pointer, bytes.Length));
+                _memory.WriteInt32(argv + i * sizeof(int), pointer);
+            }
+            _memory.WriteInt32(argv + args.Length * sizeof(int), 0);
+            var result = InvokeInt("__main_argc_argv", [args.Length, argv]);
+            if (result != 0) throw new ProcessExit(result);
+        }
+        catch (Exception e) when (e.InnerException is ProcessExit { Status: 0 })
+        {
+        }
+    }
+
+    private void Link(Module module, Linker linker, int memoryBase, int tableBase, List<(Global Global, string Name)>? pending = null)
+    {
+        foreach (var import in module.Imports.DistinctBy(x => (x.ModuleName, x.Name)))
+        {
+            var (ns, name) = (import.ModuleName, import.Name);
+            switch (import)
+            {
+                case MemoryImport:
+                    linker.Define(ns, name, _memory);
+                    break;
+                case TableImport:
+                    linker.Define(ns, name, _table);
+                    break;
+                case GlobalImport:
+                    Global global = (ns, name) switch
+                    {
+                        ("env", "__memory_base") => new(_store, ValueKind.Int32, memoryBase, Mutability.Immutable),
+                        ("env", "__table_base") => new(_store, ValueKind.Int32, tableBase, Mutability.Immutable),
+                        ("env", "__stack_pointer") => _stack,
+                        ("GOT.mem", "__heap_base") => _heap,
+                        ("GOT.mem", _) when pending is not null => new(_store, ValueKind.Int32, GlobalAddress(_instance, name, MemoryBase), Mutability.Mutable),
+                        ("GOT.func", _) when pending is not null => new(_store, ValueKind.Int32, 0, Mutability.Mutable),
+                        _ => throw new NotSupportedException($"Unknown WASM global: {ns}.{name}"),
+                    };
+                    if (ns == "GOT.func") pending!.Add((global, name));
+                    linker.Define(ns, name, global);
+                    break;
+                case FunctionImport function:
+                    if (!_hostFunctions.TryGetValue((ns, name), out var definition))
+                    {
+                        if (pending is not null)
+                            definition = FindFunction(name);
+                        if (definition is null)
+                        {
+                            definition = Function.FromCallback(_store, (_, args, results) => Dispatch(function, args, results),
+                                function.Parameters, function.Results);
+                            _hostFunctions.Add((ns, name), definition);
+                        }
+                    }
+                    linker.Define(ns, name, definition);
+                    break;
+                default:
+                    throw new NotSupportedException($"Unknown WASM import: {ns}.{name}");
+            }
+        }
+    }
+
+    private void Dispatch(FunctionImport import, ReadOnlySpan<ValueBox> args, Span<ValueBox> result)
+    {
+        var name = import.Name;
+        if (name.StartsWith("invoke_", StringComparison.Ordinal))
+        {
+            var fn = (Function)(_table.GetElement((uint)args[0].AsInt32())
+                ?? throw new InvalidOperationException($"Empty Emscripten table slot: {args[0].AsInt32()}"));
+            var stack = InvokeInt("emscripten_stack_get_current", []);
+            try
+            {
+                var value = fn.Invoke(args[1..]);
+                if (!result.IsEmpty)
+                    result[0] = value switch
+                    {
+                        int i => (ValueBox)i, long i => (ValueBox)i, float f => (ValueBox)f, double d => (ValueBox)d,
+                        _ => throw new InvalidOperationException($"Unexpected return value for {name}."),
+                    };
+            }
+            catch (Exception e)
+            {
+                InvokeVoid("_emscripten_stack_restore", [stack]);
+                if (e.InnerException is not LongJump) throw;
+                InvokeVoid("setThrew", [1, 0]);
+                if (!result.IsEmpty)
+                    result[0] = import.Results[0] switch
+                    {
+                        ValueKind.Int32 => (ValueBox)0, ValueKind.Int64 => (ValueBox)0L,
+                        ValueKind.Float32 => (ValueBox)0f, ValueKind.Float64 => (ValueBox)0d,
+                        _ => throw new InvalidOperationException($"Unexpected result type for {name}."),
+                    };
+            }
+            return;
+        }
+
+        switch (name)
+        {
+            case "exit": case "proc_exit": case "emscripten_force_exit":
+                throw new ProcessExit(args[0].AsInt32());
+            case "_emscripten_throw_longjmp":
+                throw new LongJump();
+            case "__assert_fail":
+                throw new InvalidOperationException($"WASM assertion: {ReadString(args[0].AsInt32())} ({ReadString(args[1].AsInt32())}:{args[2].AsInt32()}).");
+            case "_abort_js":
+                throw new InvalidOperationException("The WASM runtime aborted.");
+            case "emscripten_asm_const_int":
+                result[0] = RunAsmConst(args[0].AsInt32());
+                return;
+            case "_emscripten_runtime_keepalive_clear":
+                return;
+            case "_dlopen_js":
+                result[0] = OpenLibrary(args[0].AsInt32());
+                return;
+            case "_dlsym_js":
+                result[0] = LookupSymbol(args[0].AsInt32(), ReadString(args[1].AsInt32()));
+                return;
+            case "__call_sighandler":
+                (_table.GetElement((uint)args[0].AsInt32()) as Function)?.Invoke([args[1].AsInt32()]);
+                return;
+            case "emscripten_resize_heap":
+                result[0] = ResizeHeap((uint)args[0].AsInt32());
+                return;
+        }
+        _syscalls.Dispatch(import, args, result);
+    }
+
+    private static int RunAsmConst(int code) => code switch
+    {
+        // The three upstream EM_ASM handlers configure worker postMessage and JS stdin.
+        // The C# host is not a worker and uses the WASM table read/write callbacks.
+        2537480 or 2537652 or 2537781 => 0,
+        _ => throw new NotSupportedException($"Unknown PGlite EM_ASM handler at {code}."),
+    };
+
+    private int ResizeHeap(uint size)
+    {
+        if (size > 32768L * 65536) return 0;
+        var delta = (size + 65535L) / 65536 - _memory.GetSize();
+        try { if (delta > 0) _memory.Grow(delta); return 1; }
+        catch (WasmtimeException) { return 0; }
+    }
+
+    private int OpenLibrary(int handle)
+    {
+        var path = _vfs.Resolve(ReadString(handle + 36));
+        if (!_libraries.TryGetValue(path, out var library))
+        {
+            var bytes = _vfs.ReadFile(path);
+            var layout = DylinkLayout.Read(bytes);
+            var alignment = 1 << layout.MemoryAlignment;
+            var allocation = InvokeInt("calloc", [checked(layout.MemorySize + alignment - 1), 1]);
+            if (allocation == 0) throw new OutOfMemoryException("Could not allocate PGlite side module memory.");
+            var memoryBase = Align(allocation, alignment);
+            var tableSize = checked((int)_table.GetSize());
+            var tableBase = Align(tableSize, 1 << layout.TableAlignment);
+            _table.Grow((uint)(tableBase - tableSize + layout.TableSize), null);
+            var module = Module.FromBytes(_engine, path, bytes);
+            try
+            {
+                using var linker = new Linker(_engine);
+                var pending = new List<(Global Global, string Name)>();
+                Link(module, linker, memoryBase, tableBase, pending);
+                var instance = linker.Instantiate(_store, module);
+                foreach (var (global, name) in pending)
+                {
+                    var fn = instance.GetFunction(name) ?? FindFunction(name)
+                        ?? throw new InvalidOperationException($"Unresolved PGlite side module function: {name}");
+                    global.SetValue(GetFunctionAddress(path, name, fn));
+                }
+                instance.GetFunction("__wasm_apply_data_relocs")?.Invoke();
+                instance.GetFunction("__wasm_call_ctors")?.Invoke();
+                _libraries.Add(path, library = new SideModule(module, instance, memoryBase));
+            }
+            catch
+            {
+                module.Dispose();
+                throw;
+            }
+        }
+        _handles[handle] = library;
+        return 1;
+    }
+
+    private Function? FindFunction(string name) => _instance.GetFunction(name)
+        ?? _libraries.Values.Select(x => x.Instance.GetFunction(name)).FirstOrDefault(f => f is not null);
+
+    private int LookupSymbol(int handle, string name)
+    {
+        if (!_handles.TryGetValue(handle, out var library)) return 0;
+        return library.Instance.GetFunction(name) is { } function
+            ? GetFunctionAddress(library.Module.Name ?? handle.ToString(), name, function)
+            : GlobalAddress(library.Instance, name, library.Base);
+    }
+
+    private int GetFunctionAddress(string scope, string name, Function function)
+    {
+        var key = scope + ":" + name;
+        if (!_functionAddresses.TryGetValue(key, out var address))
+            _functionAddresses.Add(key, address = AddFunction(function));
+        return address;
+    }
+
+    private int AddFunction(Function function)
+    {
+        var index = checked((int)_table.Grow(1, null));
+        _table.SetElement((uint)index, function);
+        return index;
+    }
+
+    private static int GlobalAddress(Instance instance, string name, int memoryBase) =>
+        instance.GetGlobal(name)?.GetValue() is int offset ? memoryBase + offset : 0;
+
+    private static int Align(int size, int alignment) => checked((size + alignment - 1) & -alignment);
+
+    private Function Export(string name) =>
+        _instance.GetFunction(name) ?? throw new MissingMethodException($"Missing PGlite WASM export: {name}");
+
+    private string ReadString(int pointer) => _memory.ReadNullTerminatedString(pointer);
+    private int InvokeInt(string name, ValueBox[] args) => (int)Export(name).Invoke(args)!;
+    private void InvokeVoid(string name, ValueBox[] args) => Export(name).Invoke(args);
+
+    public void Dispose()
+    {
+        foreach (var library in _libraries.Values) library.Module.Dispose();
+        _store.Dispose();
+        _engine.Dispose();
+        _response.Dispose();
+        _vfs.Dispose();
     }
 }

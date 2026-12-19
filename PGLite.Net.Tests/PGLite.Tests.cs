@@ -6,8 +6,102 @@ namespace PGLiteNet.Tests
         [Fact]
         public void Test1()
         {
-            var pgLite = new PGLite();
+            using var pgLite = new PGLite();
             pgLite.LoadWasm();
+        }
+
+        [Fact]
+        public void CanDisposeBeforeLoading()
+        {
+            using var pgLite = new PGLite();
+            pgLite.Dispose();
+        }
+
+        [Fact]
+        public void LoadWasmAfterDisposalThrows()
+        {
+            using var pgLite = new PGLite();
+            pgLite.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(pgLite.LoadWasm);
+        }
+
+        [Fact]
+        public void QueryReturnsPostgresColumnAndValue()
+        {
+            using var pgLite = new PGLite();
+            pgLite.LoadWasm();
+
+            var result = pgLite.Query("SELECT 1 AS num");
+
+            var field = Assert.Single(result.Fields);
+            Assert.Equal("num", field.Name);
+            Assert.Equal(23u, field.TypeOid);
+            Assert.Equal("1", Assert.Single(Assert.Single(result.Rows)));
+            Assert.Equal("SELECT 1", result.CommandTag);
+            Assert.Equal('I', result.TransactionStatus);
+        }
+
+        [Fact]
+        public void QueryReturnsPostgresVersion()
+        {
+            using var pgLite = new PGLite();
+
+            var result = pgLite.Query("SELECT version()");
+
+            Assert.Contains("PostgreSQL 17.5", Assert.Single(Assert.Single(result.Rows)));
+        }
+
+        [Fact]
+        public void QuerySupportsMultipleRowsColumnsAndNulls()
+        {
+            using var pgLite = new PGLite();
+            var create = pgLite.Query("CREATE TABLE items (id integer PRIMARY KEY, label text)");
+            var insert = pgLite.Query("INSERT INTO items VALUES (1, 'café'), (2, NULL)");
+
+            var result = pgLite.Query("SELECT 999 AS ignored; SELECT id, label FROM items ORDER BY id");
+
+            Assert.Equal("CREATE TABLE", create.CommandTag);
+            Assert.Empty(create.Rows);
+            Assert.Equal("INSERT 0 2", insert.CommandTag);
+            Assert.Equal(new[] { "id", "label" }, result.Fields.Select(field => field.Name));
+            Assert.Collection(result.Rows,
+                row => Assert.Equal(new string?[] { "1", "café" }, row),
+                row => Assert.Equal(new string?[] { "2", null }, row));
+            Assert.Equal("SELECT 2", result.CommandTag);
+
+            var duplicate = Assert.Throws<PGLiteException>(() => pgLite.Query("INSERT INTO items VALUES (1, '')"));
+            Assert.Equal("23505", duplicate.SqlState);
+            Assert.Contains("Key (id)=(1) already exists", duplicate.Detail);
+        }
+
+        [Fact]
+        public void QueryThrowsPostgresErrorAndRemainsUsable()
+        {
+            using var pgLite = new PGLite();
+
+            var error = Assert.Throws<PGLiteException>(() => pgLite.Query("SELEC 1"));
+
+            Assert.Equal("ERROR", error.Severity);
+            Assert.Equal("42601", error.SqlState);
+            Assert.Contains("syntax error", error.Message);
+            Assert.Equal("2", Assert.Single(Assert.Single(pgLite.Query("SELECT 2").Rows)));
+        }
+
+        [Fact]
+        public void QueryHandlesEmptyInputAndServerNotices()
+        {
+            using var pgLite = new PGLite();
+
+            var empty = pgLite.Query("");
+            Assert.True(empty.IsEmptyQuery);
+            Assert.Null(empty.CommandTag);
+            Assert.Empty(empty.Fields);
+            Assert.Empty(empty.Rows);
+
+            var notices = pgLite.Query("DROP TABLE IF EXISTS missing_table").Notices;
+            var notice = Assert.Single(notices, item => item.Severity == "NOTICE");
+            Assert.Contains("does not exist", notice.Message);
         }
 
     }
