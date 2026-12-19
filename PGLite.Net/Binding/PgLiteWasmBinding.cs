@@ -31,10 +31,10 @@ internal sealed class PgLiteWasmBinding : IDisposable
     }
     private sealed record SideModule(Module Module, Instance Instance, int Base);
 
-    public PgLiteWasmBinding(string directory)
+    public PgLiteWasmBinding(string directory, PGLiteStorage storage)
     {
         var wasm = File.ReadAllBytes(Path.Combine(directory, "pglite.wasm"));
-        _vfs = new(Path.Combine(directory, "pglite.data"), Path.Combine(directory, "pglite.data.manifest.json"));
+        _vfs = new(Path.Combine(directory, "pglite.data"), Path.Combine(directory, "pglite.data.manifest.json"), storage);
         _engine = new Engine();
         _store = new Store(_engine);
 
@@ -80,8 +80,9 @@ internal sealed class PgLiteWasmBinding : IDisposable
                 return length;
             }));
             InvokeVoid("set_read_write_cbs", [read, write]);
+            var hasDatabase = _vfs.HasDatabase;
             var status = InvokeInt("pgl_initdb", []);
-            if ((status & 3) != 2)
+            if ((status & 7) != (hasDatabase ? 6 : 2))
                 throw new InvalidOperationException($"pgl_initdb failed with flags 0x{status:x}.");
             InvokeVoid("pgl_backend", []);
         }
@@ -111,9 +112,11 @@ internal sealed class PgLiteWasmBinding : IDisposable
         }
     }
 
+    public void Save(string path) => _vfs.Save(path);
+
     private void RunMain()
     {
-        string[] args = ["/tmp/pglite/bin/postgres", "PGDATA=/tmp/pglite/base", "PREFIX=/tmp/pglite",
+        string[] args = ["/tmp/pglite/bin/postgres", "PGDATA=" + EmscriptenVfs.DataDirectory, "PREFIX=/tmp/pglite",
             "PGUSER=postgres", "PGDATABASE=template1", "MODE=REACT", "REPL=N"];
         try
         {

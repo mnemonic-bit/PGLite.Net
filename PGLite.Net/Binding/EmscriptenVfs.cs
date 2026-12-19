@@ -5,9 +5,10 @@ namespace PGLiteNet.Binding;
 
 internal sealed class EmscriptenVfs : IDisposable
 {
+    internal const string DataDirectory = "/tmp/pglite/base";
     internal const int BadFd = 8, Exists = 20, Invalid = 28, Io = 29, IsDirectory = 31,
         NoEntry = 44, NotImplemented = 52, NotDirectory = 54, NotEmpty = 55,
-        NotTty = 59, Overflow = 61, IllegalSeek = 70, NotSocket = 57;
+        NotTty = 59, Overflow = 61, IllegalSeek = 70, CrossDevice = 75, NotSocket = 57;
     internal const int CurrentDirectory = -100;
     internal const int DirectoryMode = 0x4000, RegularMode = 0x8000,
         CharacterMode = 0x2000, LinkMode = 0xa000, PipeMode = 0x1000;
@@ -39,6 +40,9 @@ internal sealed class EmscriptenVfs : IDisposable
         [property: JsonPropertyName("end")] int End);
 
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("pglite-");
+    private readonly string? _diskData;
+    private readonly FileStream? _diskLock;
+    private readonly MemoryDataDirectory? _memoryData;
     private readonly Dictionary<int, Descriptor> _descriptors = [];
     private readonly Dictionary<string, string> _links = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _permissions = new(StringComparer.Ordinal);
@@ -53,10 +57,32 @@ internal sealed class EmscriptenVfs : IDisposable
     public string WorkingDirectory { get; private set; } = "/";
     public string Diagnostics => System.Text.Encoding.UTF8.GetString(_diagnostics.ToArray());
 
-    public EmscriptenVfs(string data, string manifest)
+    public bool HasDatabase => FileExists(DataDirectory + "/PG_VERSION");
+
+    public EmscriptenVfs(string data, string manifest, PGLiteStorage storage)
     {
         try
         {
+            if (storage.Kind == PGLiteStorage.Mode.Disk)
+            {
+                var directory = Directory.CreateDirectory(storage.Path!);
+                _diskLock = new FileStream(Path.Combine(directory.FullName, ".pglite.lock"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                _diskData = Path.Combine(directory.FullName, "pgdata");
+                if (Directory.Exists(_diskData))
+                {
+                    RejectHostLinks(new DirectoryInfo(_diskData));
+                    // A reused WASM instance has no live guest processes. The host lock owns PGDATA.
+                    File.Delete(Path.Combine(_diskData, "postmaster.pid"));
+                    _permissions[DataDirectory] = 0x1c0;
+                }
+            }
+            else if (storage.Kind == PGLiteStorage.Mode.Hybrid)
+            {
+                _memoryData = new(DataDirectory);
+                _memoryData.Load(storage.Path!);
+                if (HasDatabase) _permissions[DataDirectory] = 0x1c0;
+            }
             foreach (var directory in new[] { "/tmp", "/home/web_user", "/dev/shm/tmp", "/proc/self/fd" })
                 Directory.CreateDirectory(HostPath(directory));
 
@@ -130,8 +156,27 @@ internal sealed class EmscriptenVfs : IDisposable
         throw new Error(32);
     }
 
-    private string HostPath(string virtualPath) =>
-        Path.Combine(_root.FullName, virtualPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+    private static bool InDataDirectory(string path) =>
+        path == DataDirectory || path.StartsWith(DataDirectory + "/", StringComparison.Ordinal);
+
+    private bool InMemory(string path) => _memoryData is not null && InDataDirectory(path);
+    private bool DirectoryExists(string path) => InMemory(path)
+        ? _memoryData!.Find(path) is { Data: null } : Directory.Exists(HostPath(path));
+    private bool FileExists(string path) => InMemory(path)
+        ? _memoryData!.Find(path) is { Data: not null } : File.Exists(HostPath(path));
+
+    private string HostPath(string virtualPath) => _diskData is not null && InDataDirectory(virtualPath)
+        ? Path.Combine(_diskData, virtualPath[DataDirectory.Length..].TrimStart('/').Replace('/', Path.DirectorySeparatorChar))
+        : Path.Combine(_root.FullName, virtualPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+
+    private static void RejectHostLinks(FileSystemInfo entry)
+    {
+        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("The PGLite data directory cannot contain host links.");
+        if (entry is DirectoryInfo directory)
+            foreach (var child in directory.EnumerateFileSystemInfos())
+                RejectHostLinks(child);
+    }
 
     public Descriptor Get(int fd) => _descriptors.TryGetValue(fd, out var descriptor) ? descriptor : throw new Error(BadFd);
 
@@ -155,21 +200,36 @@ internal sealed class EmscriptenVfs : IDisposable
         const int create = 64, exclusive = 128, truncate = 512, append = 1024, directory = 65536, noFollow = 131072;
         path = Resolve(path, dirFd, (flags & noFollow) == 0);
         if (_links.ContainsKey(path)) throw new Error(32);
-        var host = HostPath(path);
         if (_devices.TryGetValue(path, out var device)) return Add(new(path, flags, CharacterMode, device()));
-        if (Directory.Exists(host))
+        if (DirectoryExists(path))
         {
             if ((flags & (3 | create | truncate)) != 0) throw new Error(IsDirectory);
             return Add(new(path, flags, DirectoryMode));
         }
-        if ((flags & directory) != 0) throw new Error(File.Exists(host) ? NotDirectory : NoEntry);
+        var fileExists = FileExists(path);
+        if ((flags & directory) != 0) throw new Error(fileExists ? NotDirectory : NoEntry);
         var access = (flags & 3) switch { 0 => FileAccess.Read, 1 => FileAccess.Write, 2 => FileAccess.ReadWrite, _ => throw new Error(Invalid) };
-        var fileExists = File.Exists(host);
         if (!fileExists && (flags & create) == 0) throw new Error(NoEntry);
         if (fileExists && (flags & (create | exclusive)) == (create | exclusive)) throw new Error(Exists);
-        var fileMode = fileExists ? FileMode.Open : FileMode.CreateNew;
-        var stream = new FileStream(host, fileMode, fileMode == FileMode.CreateNew && access == FileAccess.Read ? FileAccess.ReadWrite : access,
-            FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+        Stream stream;
+        if (InMemory(path))
+        {
+            if (!fileExists)
+            {
+                RequireDirectory(Parent(path));
+                _memoryData!.Add(path, directory: false);
+            }
+            stream = _memoryData!.Open(path, access);
+        }
+        else
+        {
+            var fileMode = fileExists ? FileMode.Open : FileMode.CreateNew;
+            var hostAccess = !fileExists && access == FileAccess.Read ? FileAccess.ReadWrite : access;
+            // The bundled single-user backend starts with PostgreSQL's fsync disabled (-F).
+            var options = _diskData is not null && InDataDirectory(path) && hostAccess != FileAccess.Read
+                ? FileOptions.WriteThrough : FileOptions.None;
+            stream = new FileStream(HostPath(path), fileMode, hostAccess, FileShare.ReadWrite | FileShare.Delete, 1, options);
+        }
         if (!fileExists) _permissions[path] = permissions & 0xfff;
         if ((flags & truncate) != 0 && stream.CanWrite) stream.SetLength(0);
         if ((flags & append) != 0) stream.Position = stream.Length;
@@ -251,15 +311,23 @@ internal sealed class EmscriptenVfs : IDisposable
 
     public void Sync(int fd)
     {
-        if (Get(fd).Stream is FileStream stream) stream.Flush(flushToDisk: true);
+        var descriptor = Get(fd);
+        if (descriptor.Stream is FileStream stream) stream.Flush(flushToDisk: true);
+        else if (descriptor.Type == DirectoryMode && _diskData is not null && InDataDirectory(descriptor.Path))
+            HostDirectorySync.Flush(HostPath(descriptor.Path));
     }
 
     public string[] Entries(int fd)
     {
         var descriptor = GetDirectory(fd);
-        return descriptor.Entries ??= [".", "..", .. Directory.EnumerateFileSystemEntries(HostPath(descriptor.Path)).Select(x => Path.GetFileName(x)),
+        return descriptor.Entries ??= [".", "..", .. PhysicalEntries(descriptor.Path).Select(x => Path.GetFileName(x)),
+            .. ((_diskData is not null || _memoryData is not null) && descriptor.Path == Parent(DataDirectory) && DirectoryExists(DataDirectory)
+                ? new[] { Path.GetFileName(DataDirectory) } : []),
             .. _links.Keys.Where(x => Parent(x) == descriptor.Path).Select(x => Path.GetFileName(x))];
     }
+
+    private IEnumerable<string> PhysicalEntries(string path) => InMemory(path)
+        ? _memoryData!.Entries(path) : Directory.EnumerateFileSystemEntries(HostPath(path));
 
     private static string Parent(string path) => path[..Math.Max(1, path.LastIndexOf('/'))];
 
@@ -269,6 +337,13 @@ internal sealed class EmscriptenVfs : IDisposable
         if (_links.TryGetValue(path, out var target)) return SpecialStat(path, LinkMode, target.Length);
         if (_devices.ContainsKey(path) || path is "/dev/stdin" or "/dev/stdout" or "/dev/stderr")
             return SpecialStat(path, CharacterMode);
+        if (InMemory(path))
+        {
+            var node = _memoryData!.Find(path) ?? throw new Error(NoEntry);
+            var mode = node.Data is null ? DirectoryMode | 0x1ff : RegularMode | 0x1b6;
+            return new((mode & 0xf000) | _permissions.GetValueOrDefault(path, mode & 0xfff),
+                Inode(path), node.Data?.Length ?? 4096, node.Modified, node.Modified, node.Modified);
+        }
         FileSystemInfo info = new FileInfo(host);
         var type = RegularMode;
         if (!info.Exists)
@@ -295,18 +370,18 @@ internal sealed class EmscriptenVfs : IDisposable
         var d = Get(fd);
         if (d.Type is CharacterMode or PipeMode) return SpecialStat(d.Path, d.Type);
         try { return Stat(d.Path); }
-        catch (Error e) when (e.Errno == NoEntry && d.Stream is FileStream stream)
+        catch (Error e) when (e.Errno == NoEntry && d.Type == RegularMode)
         {
-            return SpecialStat(d.Path, RegularMode) with { Size = stream.Length };
+            return SpecialStat(d.Path, RegularMode) with { Size = d.Stream!.Length };
         }
     }
 
     public void Mkdir(string path, int mode)
     {
-        var host = HostPath(path);
-        if (Directory.Exists(host) || File.Exists(host) || _links.ContainsKey(path)) throw new Error(Exists);
+        if (DirectoryExists(path) || FileExists(path) || _links.ContainsKey(path)) throw new Error(Exists);
         RequireDirectory(Parent(path));
-        Directory.CreateDirectory(host);
+        if (InMemory(path)) _memoryData!.Add(path, directory: true);
+        else Directory.CreateDirectory(HostPath(path));
         _permissions[path] = mode & 0xfff;
     }
 
@@ -334,12 +409,16 @@ internal sealed class EmscriptenVfs : IDisposable
         if (!directory && type == DirectoryMode) throw new Error(IsDirectory);
         if (directory)
         {
-            var host = HostPath(path);
-            if (Directory.EnumerateFileSystemEntries(host).Any() || _links.Keys.Any(p => Parent(p) == path))
+            if (PhysicalEntries(path).Any() || _links.Keys.Any(p => Parent(p) == path))
                 throw new Error(NotEmpty);
-            Directory.Delete(host);
+            if (InMemory(path)) _memoryData!.Remove(path);
+            else Directory.Delete(HostPath(path));
         }
-        else if (!_links.Remove(path)) File.Delete(HostPath(path));
+        else if (!_links.Remove(path))
+        {
+            if (InMemory(path)) _memoryData!.Remove(path);
+            else File.Delete(HostPath(path));
+        }
         _permissions.Remove(path);
     }
 
@@ -347,17 +426,32 @@ internal sealed class EmscriptenVfs : IDisposable
     {
         var type = Stat(oldPath).Mode & 0xf000;
         if (oldPath == newPath) return;
+        if ((_diskData is not null || _memoryData is not null) && InDataDirectory(oldPath) != InDataDirectory(newPath))
+            throw new Error(CrossDevice);
         RequireDirectory(Parent(newPath));
-        if (type == DirectoryMode)
+        if (InMemory(oldPath))
+        {
+            if (FileExists(newPath) || DirectoryExists(newPath)) Remove(newPath, type == DirectoryMode);
+            _memoryData!.Rename(oldPath, newPath);
+        }
+        else if (type == DirectoryMode)
         {
             if (Directory.Exists(HostPath(newPath))) Remove(newPath, true);
             Directory.Move(HostPath(oldPath), HostPath(newPath));
         }
         else
         {
-            if (_links.ContainsKey(newPath) || File.Exists(HostPath(newPath))) Remove(newPath, false);
-            if (_links.Remove(oldPath, out var target)) _links[newPath] = target;
-            else File.Move(HostPath(oldPath), HostPath(newPath));
+            if (_links.Remove(oldPath, out var target))
+            {
+                if (_links.ContainsKey(newPath) || File.Exists(HostPath(newPath))) Remove(newPath, false);
+                _links[newPath] = target;
+            }
+            else
+            {
+                File.Move(HostPath(oldPath), HostPath(newPath), overwrite: true);
+                _links.Remove(newPath);
+                _permissions.Remove(newPath);
+            }
         }
         if (_permissions.Remove(oldPath, out var mode)) _permissions[newPath] = mode;
         foreach (var d in _descriptors.Values.Distinct())
@@ -367,6 +461,7 @@ internal sealed class EmscriptenVfs : IDisposable
 
     public void Symlink(string path, string target)
     {
+        if ((_diskData is not null || _memoryData is not null) && InDataDirectory(path)) throw new Error(NotImplemented);
         RequireDirectory(Parent(path));
         if (File.Exists(HostPath(path)) || Directory.Exists(HostPath(path)) || !_links.TryAdd(path, target))
             throw new Error(Exists);
@@ -374,7 +469,15 @@ internal sealed class EmscriptenVfs : IDisposable
 
     public string Readlink(string path) => _links.TryGetValue(path, out var target) ? target : throw new Error(Invalid);
 
-    public byte[] ReadFile(string path) => File.ReadAllBytes(HostPath(Resolve(path)));
+    public byte[] ReadFile(string path)
+    {
+        path = Resolve(path);
+        return InMemory(path)
+            ? _memoryData!.Find(path)?.Data?.ToArray() ?? throw new Error(NoEntry)
+            : File.ReadAllBytes(HostPath(path));
+    }
+
+    public void Save(string path) => _memoryData!.Save(path);
 
     public (int Read, int Write) Pipe()
     {
@@ -387,6 +490,7 @@ internal sealed class EmscriptenVfs : IDisposable
     {
         foreach (var fd in _descriptors.Keys.ToArray()) Close(fd);
         _diagnostics.Dispose();
+        _diskLock?.Dispose();
         _root.Delete(recursive: true);
     }
 
