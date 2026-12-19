@@ -43,7 +43,21 @@ public sealed class PGLite : IDisposable
             {
                 binding.Boot();
                 if (_storage.Kind != PGLiteStorage.Mode.Temporary)
-                    SimpleQueryProtocol.Parse(binding.ExecProtocol(SimpleQueryProtocol.Encode("SET search_path TO public")));
+                {
+                    // PostgreSQL skips database and role settings in single-user mode.
+                    SimpleQueryProtocol.Parse(binding.ExecProtocol(SimpleQueryProtocol.Encode("""
+                        SELECT pg_catalog.set_config('search_path', COALESCE((
+                            SELECT pg_catalog.substr(config, 13)
+                            FROM pg_catalog.pg_db_role_setting
+                            CROSS JOIN LATERAL pg_catalog.unnest(setconfig) AS guc(config)
+                            WHERE setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))
+                              AND setrole IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = session_user))
+                              AND pg_catalog.starts_with(config, 'search_path=')
+                            ORDER BY setrole <> 0 DESC, setdatabase <> 0 DESC
+                            LIMIT 1
+                        ), 'public'), false)
+                        """)));
+                }
                 _binding = binding;
             }
             catch
@@ -63,6 +77,8 @@ public sealed class PGLite : IDisposable
     /// </remarks>
     /// <exception cref="InvalidOperationException">This is not a hybrid instance, or a transaction is open
     /// (including a failed transaction awaiting rollback).</exception>
+    /// <exception cref="IOException">Saving failed, for example because a Windows reader holds an
+    /// incompatible lock. If replacement fails, the existing archive remains unchanged.</exception>
     public void SaveToDisk()
     {
         lock (_gate)

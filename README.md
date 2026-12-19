@@ -64,8 +64,9 @@ hybrid.SaveToDisk(); // Updates the archive at the configured path.
 
 Disk mode uses a dedicated directory. Only one PGLite.Net instance may open
 it at a time. WAL-backed changes persist without a separate save; PostgreSQL
-can use its WAL to recover after an unclean stop. Do not edit the directory or
-open it with another PostgreSQL process while PGLite.Net owns it.
+can use its WAL to recover after an unclean stop. Disk files use write-through;
+Linux and macOS also sync changes to directory entries. Do not edit the
+directory or open it with another PostgreSQL process while PGLite.Net owns it.
 
 Hybrid mode loads a PGlite PGDATA tar archive (plain or gzip-compressed) into
 memory at startup, or initializes a fresh database if the file is missing.
@@ -76,6 +77,9 @@ written, so the archive is a recoverable copy of committed WAL-backed data.
 It flushes a temporary archive and atomically replaces the previous archive on
 the same filesystem. The destination directory must already exist; on Linux
 and macOS it is also synced before the save returns.
+On Windows, readers should open archives with `FileShare.Delete` to permit
+replacement. If a lock still blocks replacement after a brief retry, saving
+throws and leaves the previous archive unchanged.
 Temporary tables and other session state are not part of the persistence guarantee.
 
 ## Limitations

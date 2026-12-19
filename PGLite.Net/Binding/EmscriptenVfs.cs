@@ -65,7 +65,7 @@ internal sealed class EmscriptenVfs : IDisposable
         {
             if (storage.Kind == PGLiteStorage.Mode.Disk)
             {
-                var directory = Directory.CreateDirectory(storage.Path!);
+                var directory = CreateDiskDirectory(storage.Path!);
                 _diskLock = new FileStream(Path.Combine(directory.FullName, ".pglite.lock"),
                     FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 _diskData = Path.Combine(directory.FullName, "pgdata");
@@ -178,6 +178,23 @@ internal sealed class EmscriptenVfs : IDisposable
                 RejectHostLinks(child);
     }
 
+    private static DirectoryInfo CreateDiskDirectory(string path)
+    {
+        var directory = new DirectoryInfo(path);
+        var parents = new Stack<string>();
+        for (var candidate = directory; !candidate.Exists && candidate.Parent is { } parent; candidate = parent)
+            parents.Push(parent.FullName);
+        directory.Create();
+        foreach (var parent in parents) HostDirectorySync.Flush(parent);
+        return directory;
+    }
+
+    private void SyncDiskParent(string path)
+    {
+        if (_diskData is not null && InDataDirectory(path))
+            HostDirectorySync.Flush(Path.GetDirectoryName(HostPath(path))!);
+    }
+
     public Descriptor Get(int fd) => _descriptors.TryGetValue(fd, out var descriptor) ? descriptor : throw new Error(BadFd);
 
     private Descriptor GetDirectory(int fd)
@@ -225,7 +242,6 @@ internal sealed class EmscriptenVfs : IDisposable
         {
             var fileMode = fileExists ? FileMode.Open : FileMode.CreateNew;
             var hostAccess = !fileExists && access == FileAccess.Read ? FileAccess.ReadWrite : access;
-            // The bundled single-user backend starts with PostgreSQL's fsync disabled (-F).
             var options = _diskData is not null && InDataDirectory(path) && hostAccess != FileAccess.Read
                 ? FileOptions.WriteThrough : FileOptions.None;
             stream = new FileStream(HostPath(path), fileMode, hostAccess, FileShare.ReadWrite | FileShare.Delete, 1, options);
@@ -233,6 +249,15 @@ internal sealed class EmscriptenVfs : IDisposable
         if (!fileExists) _permissions[path] = permissions & 0xfff;
         if ((flags & truncate) != 0 && stream.CanWrite) stream.SetLength(0);
         if ((flags & append) != 0) stream.Position = stream.Length;
+        if (!fileExists)
+        {
+            try { SyncDiskParent(path); }
+            catch
+            {
+                stream.Dispose();
+                throw;
+            }
+        }
         return Add(new(path, flags, RegularMode, stream));
     }
 
@@ -383,6 +408,7 @@ internal sealed class EmscriptenVfs : IDisposable
         if (InMemory(path)) _memoryData!.Add(path, directory: true);
         else Directory.CreateDirectory(HostPath(path));
         _permissions[path] = mode & 0xfff;
+        SyncDiskParent(path);
     }
 
     public void Chdir(string path)
@@ -420,6 +446,7 @@ internal sealed class EmscriptenVfs : IDisposable
             else File.Delete(HostPath(path));
         }
         _permissions.Remove(path);
+        SyncDiskParent(path);
     }
 
     public void Rename(string oldPath, string newPath)
@@ -457,6 +484,8 @@ internal sealed class EmscriptenVfs : IDisposable
         foreach (var d in _descriptors.Values.Distinct())
             if (d.Path == oldPath || d.Path.StartsWith(oldPath + "/", StringComparison.Ordinal))
                 d.Path = newPath + d.Path[oldPath.Length..];
+        SyncDiskParent(newPath);
+        if (Parent(oldPath) != Parent(newPath)) SyncDiskParent(oldPath);
     }
 
     public void Symlink(string path, string target)
