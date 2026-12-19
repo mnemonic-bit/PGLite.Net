@@ -25,6 +25,23 @@ public sealed class StorageTests : IDisposable
         reopened.Query("SELECT id FROM items").Rows.Should().ContainSingle().Which.Should().Equal("1");
     }
 
+    [Theory]
+    [InlineData("DATABASE template1")]
+    [InlineData("ROLE postgres")]
+    public void DiskPreservesConfiguredSearchPath(string scope)
+    {
+        var storage = PGLiteStorage.Disk(Path.Combine(_directory.FullName, "database"));
+        using (var db = new PGLite(storage))
+        {
+            db.Query("CREATE SCHEMA custom; CREATE TABLE custom.items (id int); INSERT INTO custom.items VALUES (1)");
+            db.Query($"ALTER {scope} SET search_path TO custom");
+        }
+
+        using var reopened = new PGLite(storage);
+        reopened.Query("SHOW search_path").Rows.Should().ContainSingle().Which.Should().Equal("custom");
+        reopened.Query("SELECT id FROM items").Rows.Should().ContainSingle().Which.Should().Equal("1");
+    }
+
     [Fact]
     public void HybridLoadsOnlyTheLastExplicitSave()
     {
