@@ -9,6 +9,10 @@ using Xunit;
 
 namespace PGLiteNet.SpecificationTests;
 
+public sealed class NorthwindQueryNoClientEvalSpecificationTests(
+    NorthwindQueryPGLiteFixture<NoopModelCustomizer> fixture)
+    : QueryNoClientEvalTestBase<NorthwindQueryPGLiteFixture<NoopModelCustomizer>>(fixture);
+
 public sealed class NorthwindAggregateOperatorsQuerySpecificationTests(
     NorthwindQueryPGLiteFixture<NoopModelCustomizer> fixture)
     : NorthwindAggregateOperatorsQueryRelationalTestBase<NorthwindQueryPGLiteFixture<NoopModelCustomizer>>(fixture)
