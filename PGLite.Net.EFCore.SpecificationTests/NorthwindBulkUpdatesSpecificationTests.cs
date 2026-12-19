@@ -20,8 +20,8 @@ public sealed class NorthwindBulkUpdatesSpecificationTests(NorthwindBulkUpdatesP
                     o => o.CustomerID,
                     c => c.CustomerID,
                     (o, c) => new { Order = o, Customer = c }),
-            e => e.Order,
-            setters => setters.SetProperty(e => e.Order.OrderDate, orderDate),
+            e => e.Order!,
+            setters => setters.SetProperty(e => e.Order!.OrderDate, orderDate),
             rowsAffectedCount: 2,
             (_, orders) => Assert.All(orders, order => Assert.Equal(orderDate, order.OrderDate)));
     }
