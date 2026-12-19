@@ -45,3 +45,47 @@ OSSP UUID) or their extension build tooling. It is not a drop-in replacement for
 that Docker wrapper. The PostgreSQL WASM port, its target libraries and build
 flags, and packaging of the WASM and data assets are separate from this image.
 Building the image does not fetch PostgreSQL or modify the checked-in artifacts.
+
+## Build the .NET WASM bundle from upstream PostgreSQL
+
+After building the image above, run this from the repository root:
+
+```sh
+mkdir -p artifacts
+docker run --rm --platform linux/amd64 \
+  --mount "type=bind,src=$PWD/wasm-build,dst=/builder,readonly" \
+  --mount "type=bind,src=$PWD/artifacts,dst=/out" \
+  pglite-net-wasm-builder:3.1.74 bash /builder/build.sh REL_17_5
+```
+
+The script fetches the selected branch, tag, or commit from
+[postgres/postgres](https://github.com/postgres/postgres), applies the vendored
+port to a fresh checkout, and compiles and packages it with Emscripten. It
+does not fetch ElectricSQL's fork, image, extensions, or prebuilt WASM.
+The output includes `pglite.wasm`, `pglite.data`, the matching
+`pglite.data.manifest.json`, the upstream commit ID, and the PostgreSQL license.
+Use the three `pglite.*` files together; the manifest records offsets into
+that exact data bundle.
+
+```sh
+cp artifacts/pglite.* PGLite.Net/WASM/
+dotnet test PGLite.Net.Tests --configuration Release
+```
+
+This builds the core server and its built-in modules, not full feature parity
+with ElectricSQL's distribution (for example, ICU, XML/XSLT and separately
+packaged contrib or third-party extensions are not included).
+
+`patches/postgresql-17.patch` carries the port and callback-based guest ABI
+from ElectricSQL's [0.3.14 PostgreSQL source revision](https://github.com/electric-sql/postgres-pglite/tree/1195d5388bd5529e0013c45fa816cfcd953d84e0)
+relative to the pristine upstream `REL_17_5` tag. It includes the PostgreSQL
+source changes and the embedded PGlite entry point, not the fork's build
+infrastructure. The .NET build skips JavaScript-only worker initialization and
+does not set a bundled default password on the embedded PostgreSQL role.
+
+The **PostgreSQL WASM** Actions workflow accepts an upstream ref on manual
+dispatch (default: `REL_17_5`), smoke-tests the generated files with the .NET
+host, and uploads them as an artifact. Its nightly schedule tracks upstream
+`master`. The PostgreSQL 17 patch is not yet ported to current `master`; those
+runs report the patch failure and publish no artifact rather than silently
+substituting a different ref.
