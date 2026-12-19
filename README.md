@@ -133,6 +133,35 @@ dotnet build PGLite.Net.sln
 dotnet test PGLite.Net.Tests
 ```
 
+### EF Core provider specifications
+
+`PGLite.Net.EFCore.SpecificationTests` inherits Microsoft's canonical relational
+specifications at the EF Core version used by Npgsql. The tests run against
+temporary PGLite instances through the embedded Npgsql bridge; no external
+PostgreSQL server is needed. The project is part of the solution and runs in CI.
+
+```sh
+dotnet test PGLite.Net.EFCore.SpecificationTests
+```
+
+The initial default set covers `DbSet.Find`, EF's concurrency detector (on
+and off), and converted keys. Field mapping and property values are wired up
+but skipped by default for staged rollout. Other upstream suites are not
+wired up yet.
+
+To advance the rollout:
+
+1. Run one deferred class without changing the CI baseline:
+   ```sh
+   PGLITE_RUN_DEFERRED_EF_SPECS=1 dotnet test PGLite.Net.EFCore.SpecificationTests --filter 'FullyQualifiedName~FieldMappingSpecificationTests'
+   ```
+   Omit the filter to run all wired classes. Skips defined by Microsoft still apply.
+2. Fix any compatibility failures and remove the class's
+   `[DeferredSpecification]` marker once it's ready. For a new area, inherit its
+   canonical base class, use the PGLite test-store factory in the fixture, and
+   start with a `[DeferredSpecification]` marker that explains what is deferred.
+3. Run the default specification project again to check the new CI baseline.
+
 ## Project layout
 
 | Path | Contents |
@@ -144,6 +173,7 @@ dotnet test PGLite.Net.Tests
 | `PGLite.Net.Npgsql/` | In-process wire bridge and Npgsql data source |
 | `PGLite.Net.EntityFrameworkCore/` | EF Core `UsePGLite` options extension |
 | `PGLite.Net.Tests/` | xUnit tests |
+| `PGLite.Net.EFCore.SpecificationTests/` | Microsoft's relational EF Core specifications backed by PGLite |
 
 ## License
 
