@@ -188,8 +188,8 @@ internal sealed class EmscriptenSyscalls(
                 if ((a2 & 2) != 0 && (a[3].AsInt32() & 2) == 0) vfs.Write(a[4].AsInt32(), memory.GetSpan(a0, a1), a[5].AsInt64());
                 return 0;
             case "_setitimer_js":
-                // Wasmtime is driven synchronously; a disarm needs no scheduled callback.
-                return a[1].AsDouble() == 0 ? 0 : -NotImplemented;
+                // This synchronous host cannot deliver guest timer signals.
+                return 0;
             case "_emscripten_system":
                 // Never run host processes on behalf of the guest.
                 return a0 == 0 || String(a0).Length == 0 ? 0 : -NotImplemented;

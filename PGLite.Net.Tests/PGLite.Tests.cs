@@ -89,6 +89,17 @@ namespace PGLiteNet.Tests
         }
 
         [Fact]
+        public void QuerySucceedsWithStatementTimeoutConfigured()
+        {
+            using var pgLite = new PGLite();
+
+            var result = pgLite.Query("SET statement_timeout = '5s'; SELECT 1");
+
+            Assert.Equal("1", Assert.Single(Assert.Single(result.Rows)));
+            Assert.Equal("5s", Assert.Single(Assert.Single(pgLite.Query("SHOW statement_timeout").Rows)));
+        }
+
+        [Fact]
         public void QueryHandlesEmptyInputAndServerNotices()
         {
             using var pgLite = new PGLite();
