@@ -13,7 +13,7 @@ public sealed class DataBindingSpecificationTests(F1BytesPGLiteFixture fixture)
 public sealed class SerializationSpecificationTests(F1BytesPGLiteFixture fixture)
     : SerializationTestBase<F1BytesPGLiteFixture>(fixture);
 
-public sealed class F1BytesPGLiteFixture : F1RelationalFixture<byte[]>
+public class F1BytesPGLiteFixture : F1RelationalFixture<byte[]>
 {
     protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.Instance;
 
