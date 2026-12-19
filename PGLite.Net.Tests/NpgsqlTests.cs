@@ -97,6 +97,27 @@ public sealed class NpgsqlTests
     }
 
     [Fact]
+    public async Task UnauthenticatedClientDoesNotBlockAnAuthenticatedClient()
+    {
+        using var db = new PGLite();
+        db.LoadWasm();
+        var dataSource = db.GetNpgsqlDataSource();
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var stalled = new TcpClient();
+        await stalled.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+        var stream = stalled.GetStream();
+        await stream.WriteAsync(new byte[] { 0, 0, 0, 8, 4, 210, 22, 47 }, timeout.Token);
+        var reply = new byte[1];
+        await stream.ReadExactlyAsync(reply, timeout.Token);
+        reply[0].Should().Be((byte)'N');
+
+        await using var connection = await dataSource.OpenConnectionAsync(timeout.Token);
+        await using var command = new NpgsqlCommand("SELECT 1", connection);
+        (await command.ExecuteScalarAsync(timeout.Token)).Should().Be(1);
+    }
+
+    [Fact]
     public async Task RefusesSslAndRejectsUnauthenticatedClients()
     {
         using var db = new PGLite();
