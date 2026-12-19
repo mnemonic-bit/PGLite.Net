@@ -1,28 +1,45 @@
-﻿using PGLiteNet.Binding;
-using PGLiteNet.Helper;
-using Wasmtime;
+using PGLiteNet.Binding;
+using PGLiteNet.Protocol;
 
-using Float64 = double;
+namespace PGLiteNet;
 
-namespace PGLiteNet
+public sealed class PGLite : IDisposable
 {
-    public class PGLite
+    private PgLiteWasmBinding? _binding;
+    private bool _disposed;
+
+    /// <summary>Executes SQL and returns the final statement's result, starting PostgreSQL if needed.</summary>
+    public QueryResult Query(string sql)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var message = SimpleQueryProtocol.Encode(sql);
+        LoadWasm();
+        return SimpleQueryProtocol.Parse(_binding!.ExecProtocol(message));
+    }
 
-        public PGLite() { }
+    public void LoadWasm()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_binding is not null) return;
 
-        public void LoadWasm()
+        var binding = new PgLiteWasmBinding(Path.Combine(AppContext.BaseDirectory, "WASM"));
+        try
         {
-            //TODO: remove later
-            //var code = module.Imports.GenerateCodeForImports();
-
-            var binding = new PgLiteWasmBinding("pglite.wasm");
-            var instance = binding.Instance;
-
-            var memory = instance.GetMemory("memory");
-            var ctor = instance.GetFunction("__wasm_call_ctors");
-            ctor.Invoke();
+            binding.Boot();
+            _binding = binding;
         }
+        catch
+        {
+            binding.Dispose();
+            throw;
+        }
+    }
 
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _binding?.Dispose();
+        _binding = null;
     }
 }
