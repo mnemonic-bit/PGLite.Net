@@ -27,7 +27,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.JsonTypesRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Update.JsonUpdateTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Update.StoredProcedureUpdateTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Update.UpdateSqlGeneratorTestBase),
         typeof(Microsoft.EntityFrameworkCore.Types.RelationalTypeTestBase<,>),
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryRelationalTestBase),
