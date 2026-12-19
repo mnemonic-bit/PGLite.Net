@@ -14,6 +14,7 @@ public sealed class StorageTests : IDisposable
         using (var db = new PGLite(storage))
         {
             db.Query("CREATE TABLE items (id int PRIMARY KEY); INSERT INTO items VALUES (1)");
+            db.Query("SELECT pg_switch_wal()");
             using var concurrent = new PGLite(storage);
             Action start = concurrent.LoadWasm;
             start.Should().Throw<IOException>();
