@@ -38,7 +38,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Query.TPTGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.UdfDbFunctionTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Migrations.MigrationsInfrastructureTestBase<>),
-        typeof(Microsoft.EntityFrameworkCore.Migrations.MigrationsSqlGeneratorTestBase),
     ];
 
     protected override Assembly TargetAssembly => typeof(RelationalComplianceSpecificationTests).Assembly;
