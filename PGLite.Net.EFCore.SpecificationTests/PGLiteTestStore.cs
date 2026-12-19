@@ -7,6 +7,8 @@ namespace PGLiteNet.SpecificationTests;
 internal sealed class PGLiteTestStore(string name, PGLite database, bool useSharedConnection)
     : RelationalTestStore(name, shared: false, database.GetNpgsqlDataSource().CreateConnection())
 {
+    internal PGLite Database => database;
+
     public override DbContextOptionsBuilder AddProviderOptions(DbContextOptionsBuilder builder) =>
         useSharedConnection
             ? builder.UseNpgsql(Connection)
@@ -33,6 +35,23 @@ internal sealed class PGLiteTestStore(string name, PGLite database, bool useShar
         await context.Database.EnsureCreatedAsync();
         if (seed is not null)
             await seed(context);
+    }
+
+    public override async Task CleanAsync(DbContext context)
+    {
+        await context.Database.ExecuteSqlRawAsync("""
+            DO $$
+            DECLARE r RECORD;
+            BEGIN
+                FOR r IN (
+                    SELECT nspname FROM pg_namespace
+                    WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
+                ) LOOP
+                    EXECUTE 'DROP SCHEMA ' || quote_ident(r.nspname) || ' CASCADE';
+                END LOOP;
+            END $$;
+            CREATE SCHEMA public;
+            """);
     }
 
     public override async ValueTask DisposeAsync()

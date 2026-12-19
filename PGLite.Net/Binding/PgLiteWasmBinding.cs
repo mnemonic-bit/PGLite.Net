@@ -22,6 +22,7 @@ internal sealed class PgLiteWasmBinding : IDisposable
     private readonly EncodingConversionImports _encoding;
     private byte[] _request = [];
     private int _requestOffset;
+    private int _tempRet0;
     private readonly MemoryStream _response = new();
 
     private sealed class LongJump : Exception;
@@ -248,6 +249,12 @@ internal sealed class PgLiteWasmBinding : IDisposable
                 return;
             case "emscripten_resize_heap":
                 result[0] = ResizeHeap((uint)args[0].AsInt32());
+                return;
+            case "setTempRet0":
+                _tempRet0 = args[0].AsInt32();
+                return;
+            case "getTempRet0":
+                result[0] = _tempRet0;
                 return;
         }
         _syscalls.Dispatch(import, args, result);
