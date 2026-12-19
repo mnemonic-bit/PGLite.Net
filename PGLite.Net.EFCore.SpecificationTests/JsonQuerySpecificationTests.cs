@@ -101,7 +101,11 @@ public sealed class JsonQuerySpecificationTests(JsonQuerySpecificationTests.PGLi
         protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
         {
             base.ConfigureConventions(configurationBuilder);
+            ConfigureTimestampConventions(configurationBuilder);
+        }
 
+        internal static void ConfigureTimestampConventions(ModelConfigurationBuilder configurationBuilder)
+        {
             // The tests seed Unspecified DateTimes, but our default mapping for DateTime is timestamptz, which requires UTC.
             // Map these properties to "timestamp without time zone".
             configurationBuilder.Properties<DateTime>().HaveColumnType("timestamp without time zone");
@@ -111,7 +115,11 @@ public sealed class JsonQuerySpecificationTests(JsonQuerySpecificationTests.PGLi
         protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
         {
             base.OnModelCreating(modelBuilder, context);
+            ConfigureCollectionMappings(modelBuilder);
+        }
 
+        internal static void ConfigureCollectionMappings(ModelBuilder modelBuilder)
+        {
             // The following are ignored since we do not support mapping IList<T> (as opposed to array/List) on regular properties
             // (since that's not supported at the ADO.NET layer). However, we do support IList<T> inside JSON documents, since that doesn't
             // rely on ADO.NET support.
