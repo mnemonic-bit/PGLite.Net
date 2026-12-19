@@ -19,4 +19,8 @@ public sealed record QueryResult(
     bool IsEmptyQuery,
     char TransactionStatus,
     IReadOnlyList<PostgresNotice> Notices,
-    IReadOnlyDictionary<string, string> ParameterStatus);
+    IReadOnlyDictionary<string, string> ParameterStatus)
+{
+    /// <summary>Raw COPY TO STDOUT payloads in the order PostgreSQL sent them.</summary>
+    public IReadOnlyList<byte[]> CopyData { get; init; } = [];
+}

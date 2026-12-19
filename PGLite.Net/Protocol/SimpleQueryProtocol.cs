@@ -29,6 +29,7 @@ internal static class SimpleQueryProtocol
         char? transactionStatus = null;
         var notices = new List<PostgresNotice>();
         var parameters = new Dictionary<string, string>(StringComparer.Ordinal);
+        var copyData = new List<byte[]>();
         PGLiteException? error = null;
 
         var frames = new Reader(response);
@@ -72,6 +73,9 @@ internal static class SimpleQueryProtocol
                 case 'S':
                     parameters[message.ReadString()] = message.ReadString();
                     break;
+                case 'd':
+                    copyData.Add(message.ReadRemainingBytes().ToArray());
+                    break;
                 case 'Z':
                     transactionStatus = (char)message.ReadByte();
                     if (transactionStatus is not ('I' or 'T' or 'E')) throw InvalidMessage();
@@ -85,7 +89,10 @@ internal static class SimpleQueryProtocol
 
         if (error is not null) throw error;
         if (transactionStatus is null || (commandTag is null && !empty)) throw InvalidMessage();
-        return new(finalFields, finalRows, commandTag, empty, transactionStatus.Value, notices, parameters);
+        return new(finalFields, finalRows, commandTag, empty, transactionStatus.Value, notices, parameters)
+        {
+            CopyData = copyData.AsReadOnly(),
+        };
     }
 
     private static QueryField[] ReadFields(ref Reader message)
@@ -147,6 +154,7 @@ internal static class SimpleQueryProtocol
         }
 
         public byte ReadByte() => ReadBytes(1)[0];
+        public ReadOnlySpan<byte> ReadRemainingBytes() => ReadBytes(_remaining.Length);
         public short ReadInt16() => BinaryPrimitives.ReadInt16BigEndian(ReadBytes(sizeof(short)));
         public ushort ReadUInt16() => BinaryPrimitives.ReadUInt16BigEndian(ReadBytes(sizeof(ushort)));
         public int ReadInt32() => BinaryPrimitives.ReadInt32BigEndian(ReadBytes(sizeof(int)));

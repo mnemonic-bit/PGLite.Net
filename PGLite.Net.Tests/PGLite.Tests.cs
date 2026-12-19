@@ -100,6 +100,18 @@ namespace PGLiteNet.Tests
         }
 
         [Fact]
+        public void QueryReturnsCopyToStdoutData()
+        {
+            using var pgLite = new PGLite();
+
+            var result = pgLite.Query("COPY (SELECT 1) TO STDOUT");
+
+            Assert.Equal("COPY 1", result.CommandTag);
+            Assert.Equal("1\n"u8.ToArray(), Assert.Single(result.CopyData));
+            Assert.Empty(pgLite.Query("COPY (SELECT 1 WHERE false) TO STDOUT").CopyData);
+        }
+
+        [Fact]
         public void QueryHandlesEmptyInputAndServerNotices()
         {
             using var pgLite = new PGLite();
