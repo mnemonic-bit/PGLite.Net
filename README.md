@@ -77,6 +77,9 @@ written, so the archive is a recoverable copy of committed WAL-backed data.
 It flushes a temporary archive and atomically replaces the previous archive on
 the same filesystem. The destination directory must already exist; on Linux
 and macOS it is also synced before the save returns.
+On Windows, readers should open archives with `FileShare.Delete` to permit
+replacement. If a lock still blocks replacement after a brief retry, saving
+throws and leaves the previous archive unchanged.
 Temporary tables and other session state are not part of the persistence guarantee.
 
 ## Limitations

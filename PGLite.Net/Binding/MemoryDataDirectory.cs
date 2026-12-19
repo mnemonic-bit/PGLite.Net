@@ -34,7 +34,12 @@ internal sealed class MemoryDataDirectory(string root)
     public void Load(string path)
     {
         FileStream file;
-        try { file = File.OpenRead(path); }
+        try
+        {
+            file = OperatingSystem.IsWindows()
+                ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)
+                : File.OpenRead(path);
+        }
         catch (FileNotFoundException) { return; }
         catch (DirectoryNotFoundException) { return; }
 
@@ -105,7 +110,8 @@ internal sealed class MemoryDataDirectory(string root)
             }
             file.Flush(flushToDisk: true);
             file.Dispose();
-            File.Move(temporaryPath, path, overwrite: true);
+            if (OperatingSystem.IsWindows()) WindowsArchiveReplace.Replace(temporaryPath, path);
+            else File.Move(temporaryPath, path, overwrite: true);
             HostDirectorySync.Flush(parent);
         }
         finally

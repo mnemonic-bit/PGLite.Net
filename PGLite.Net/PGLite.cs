@@ -77,6 +77,8 @@ public sealed class PGLite : IDisposable
     /// </remarks>
     /// <exception cref="InvalidOperationException">This is not a hybrid instance, or a transaction is open
     /// (including a failed transaction awaiting rollback).</exception>
+    /// <exception cref="IOException">Saving failed, for example because a Windows reader holds an
+    /// incompatible lock. If replacement fails, the existing archive remains unchanged.</exception>
     public void SaveToDisk()
     {
         lock (_gate)
