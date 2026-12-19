@@ -27,12 +27,10 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
 
         // Pending canonical EF Core specification suites.
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Update.JsonUpdateTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Update.StoredProcedureUpdateTestBase),
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelRelationalTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarFromSqlQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarQueryRelationalTestBase<>),
         // The upstream procedural tests have no discovery attributes and run indefinitely when invoked.
