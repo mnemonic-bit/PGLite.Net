@@ -25,9 +25,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         // A PGLite wire endpoint only serves the one embedded database, including for admin connections.
         typeof(Microsoft.EntityFrameworkCore.Migrations.MigrationsInfrastructureTestBase<>),
 
-        // Pending canonical EF Core specification suites.
-        typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelRelationalTestBase),
         // The upstream procedural tests have no discovery attributes and run indefinitely when invoked.
         typeof(Microsoft.EntityFrameworkCore.Query.OperatorsProceduralQueryTestBase),
     ];
