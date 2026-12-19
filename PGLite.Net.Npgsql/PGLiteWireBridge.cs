@@ -69,7 +69,7 @@ internal sealed class PGLiteWireBridge : IDisposable
             {
                 return;
             }
-            catch (Exception error) when (error is IOException or SocketException or OperationCanceledException)
+            catch (Exception error) when (error is InvalidDataException or IOException or SocketException or OperationCanceledException)
             {
             }
         }

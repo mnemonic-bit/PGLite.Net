@@ -77,6 +77,26 @@ public sealed class NpgsqlTests
     }
 
     [Fact]
+    public async Task MalformedStartupDoesNotStopTheBridge()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using (var tcp = new TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+            var stream = tcp.GetStream();
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 3 }, timeout.Token);
+            (await stream.ReadAsync(new byte[1], timeout.Token)).Should().Be(0);
+        }
+
+        await using var connection = await dataSource.OpenConnectionAsync(timeout.Token);
+        await using var command = new NpgsqlCommand("SELECT 1", connection);
+        (await command.ExecuteScalarAsync(timeout.Token)).Should().Be(1);
+    }
+
+    [Fact]
     public async Task RefusesSslAndRejectsUnauthenticatedClients()
     {
         using var db = new PGLite();
