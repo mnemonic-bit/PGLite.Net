@@ -80,7 +80,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocPrecompiledQueryRelationalTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.AdHocQuerySplittingQueryTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.ComplexTypeQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.FromSqlSprocQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarFromSqlQueryTestBase<>),
