@@ -13,6 +13,10 @@ public sealed class NorthwindQueryNoClientEvalSpecificationTests(
     NorthwindQueryPGLiteFixture<NoopModelCustomizer> fixture)
     : QueryNoClientEvalTestBase<NorthwindQueryPGLiteFixture<NoopModelCustomizer>>(fixture);
 
+public sealed class NorthwindQueryWarningsSpecificationTests(
+    NorthwindQueryPGLiteFixture<NoopModelCustomizer> fixture)
+    : WarningsTestBase<NorthwindQueryPGLiteFixture<NoopModelCustomizer>>(fixture);
+
 public sealed class NorthwindAggregateOperatorsQuerySpecificationTests(
     NorthwindQueryPGLiteFixture<NoopModelCustomizer> fixture)
     : NorthwindAggregateOperatorsQueryRelationalTestBase<NorthwindQueryPGLiteFixture<NoopModelCustomizer>>(fixture)
