@@ -181,6 +181,7 @@ To advance the rollout:
 | `PGLite.Net.EntityFrameworkCore/` | EF Core `UsePGLite` options extension |
 | `PGLite.Net.Tests/` | xUnit tests |
 | `PGLite.Net.EFCore.SpecificationTests/` | Microsoft's relational EF Core specifications backed by PGLite |
+| [`wasm-build/`](wasm-build/README.md) | PostgreSQL WASM build toolchain image |
 
 ## License
 
