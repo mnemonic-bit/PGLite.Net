@@ -20,7 +20,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         // Pending canonical EF Core specification suites to be enabled incrementally in follow-up PRs.
         typeof(Microsoft.EntityFrameworkCore.ApiConsistencyTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.BadDataJsonDeserializationTestBase),
-        typeof(Microsoft.EntityFrameworkCore.ComplexTypesTrackingTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.ConferencePlannerTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.DataBindingTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.EntityFrameworkServiceCollectionExtensionsTestBase),
@@ -93,7 +92,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.ModelBuilding.ModelBuilderTest.OneToOneTestBase),
         typeof(Microsoft.EntityFrameworkCore.ModelBuilding.ModelBuilderTest.OwnedTypesTestBase),
         typeof(Microsoft.EntityFrameworkCore.CommandInterceptionTestBase),
-        typeof(Microsoft.EntityFrameworkCore.ComplexTypesTrackingRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.ConnectionInterceptionTestBase),
         typeof(Microsoft.EntityFrameworkCore.DesignTimeTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.EntitySplittingTestBase),
