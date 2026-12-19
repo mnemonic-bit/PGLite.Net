@@ -42,7 +42,7 @@ public class NorthwindPGLiteContext(DbContextOptions options) : NorthwindRelatio
     }
 }
 
-public sealed class NorthwindQueryPGLiteFixture<TModelCustomizer> : NorthwindQueryRelationalFixture<TModelCustomizer>
+public class NorthwindQueryPGLiteFixture<TModelCustomizer> : NorthwindQueryRelationalFixture<TModelCustomizer>
     where TModelCustomizer : ITestModelCustomizer, new()
 {
     protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.Instance;
