@@ -51,7 +51,11 @@ public sealed partial class PGLite : IDisposable
             try
             {
                 binding.Boot();
-                if (_storage.Kind != PGLiteStorage.Mode.Temporary)
+                if (_storage.Kind == PGLiteStorage.Mode.Temporary)
+                {
+                    SimpleQueryProtocol.Parse(binding.ExecProtocol(SimpleQueryProtocol.Encode("SET search_path TO public")));
+                }
+                else
                 {
                     // PostgreSQL skips database and role settings in single-user mode.
                     SimpleQueryProtocol.Parse(binding.ExecProtocol(SimpleQueryProtocol.Encode("""

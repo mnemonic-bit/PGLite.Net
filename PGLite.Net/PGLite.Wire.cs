@@ -31,9 +31,6 @@ public sealed partial class PGLite
                 throw new InvalidOperationException("Commit or roll back the open transaction before opening an Npgsql connection.");
 
             var searchPath = QueryCore("SHOW search_path").Rows[0][0]!;
-            // A freshly initialized temporary backend is left in information_schema.
-            if (_storage.Kind == PGLiteStorage.Mode.Temporary && searchPath == "information_schema")
-                QueryCore("SET search_path TO public");
             QueryCore("SET client_min_messages TO notice");
             var parameters = QueryCore("""
                 SELECT name, setting FROM pg_catalog.pg_settings WHERE name IN (

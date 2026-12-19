@@ -66,6 +66,17 @@ public sealed class NpgsqlTests
     }
 
     [Fact]
+    public async Task SharesTheDefaultSchemaWithDirectQueries()
+    {
+        using var db = new PGLite();
+        db.Query("CREATE TABLE items (id int); INSERT INTO items VALUES (42)");
+
+        await using var connection = await db.GetNpgsqlDataSource().OpenConnectionAsync();
+        await using var command = new NpgsqlCommand("SELECT id FROM items", connection);
+        (await command.ExecuteScalarAsync()).Should().Be(42);
+    }
+
+    [Fact]
     public async Task WaitsForThePreviousClientAndResetsItsSession()
     {
         using var db = new PGLite();
