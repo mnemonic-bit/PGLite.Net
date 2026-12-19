@@ -12,7 +12,7 @@ public sealed class TPHInheritanceQuerySpecificationTests(
 {
 }
 
-public sealed class TPHInheritanceQueryPGLiteFixture : TPHInheritanceQueryFixture
+public class TPHInheritanceQueryPGLiteFixture : TPHInheritanceQueryFixture
 {
     protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.SharedConnection;
 
@@ -29,7 +29,7 @@ public sealed class TPTInheritanceQuerySpecificationTests(
 {
 }
 
-public sealed class TPTInheritanceQueryPGLiteFixture : TPTInheritanceQueryFixture
+public class TPTInheritanceQueryPGLiteFixture : TPTInheritanceQueryFixture
 {
     protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.SharedConnection;
 }
@@ -40,7 +40,7 @@ public sealed class TPCInheritanceQuerySpecificationTests(
 {
 }
 
-public sealed class TPCInheritanceQueryPGLiteFixture : TPCInheritanceQueryFixture
+public class TPCInheritanceQueryPGLiteFixture : TPCInheritanceQueryFixture
 {
     protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.SharedConnection;
 }

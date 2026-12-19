@@ -12,7 +12,7 @@ public sealed class TPHInheritanceBulkUpdatesSpecificationTests(
 {
 }
 
-public sealed class TPHInheritanceBulkUpdatesPGLiteFixture : TPHInheritanceBulkUpdatesFixture
+public class TPHInheritanceBulkUpdatesPGLiteFixture : TPHInheritanceBulkUpdatesFixture
 {
     protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.SharedConnection;
 
@@ -29,7 +29,7 @@ public sealed class TPTInheritanceBulkUpdatesSpecificationTests(
 {
 }
 
-public sealed class TPTInheritanceBulkUpdatesPGLiteFixture : TPTInheritanceBulkUpdatesFixture
+public class TPTInheritanceBulkUpdatesPGLiteFixture : TPTInheritanceBulkUpdatesFixture
 {
     protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.SharedConnection;
 }
@@ -40,7 +40,7 @@ public sealed class TPCInheritanceBulkUpdatesSpecificationTests(
 {
 }
 
-public sealed class TPCInheritanceBulkUpdatesPGLiteFixture : TPCInheritanceBulkUpdatesFixture
+public class TPCInheritanceBulkUpdatesPGLiteFixture : TPCInheritanceBulkUpdatesFixture
 {
     protected override ITestStoreFactory TestStoreFactory => PGLiteTestStoreFactory.SharedConnection;
 
