@@ -28,7 +28,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.Update.StoredProcedureUpdateTestBase),
         typeof(Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.AdHocJsonQueryRelationalTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.AdHocPrecompiledQueryRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.FromSqlSprocQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarFromSqlQueryTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.GearsOfWarQueryRelationalTestBase<>),
@@ -36,7 +35,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         // The upstream procedural tests have no discovery attributes and run indefinitely when invoked.
         typeof(Microsoft.EntityFrameworkCore.Query.OperatorsProceduralQueryTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.PrecompiledQueryRelationalTestBase),
-        typeof(Microsoft.EntityFrameworkCore.Query.PrecompiledSqlPregenerationQueryRelationalTestBase),
         typeof(Microsoft.EntityFrameworkCore.Query.TPCGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.TPTGearsOfWarQueryRelationalTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.Query.UdfDbFunctionTestBase<>),
