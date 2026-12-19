@@ -40,7 +40,6 @@ public sealed class RelationalComplianceSpecificationTests : RelationalComplianc
         typeof(Microsoft.EntityFrameworkCore.QueryExpressionInterceptionTestBase),
         typeof(Microsoft.EntityFrameworkCore.AdHocMiscellaneousQueryTestBase),
         typeof(Microsoft.EntityFrameworkCore.SaveChangesInterceptionTestBase),
-        typeof(Microsoft.EntityFrameworkCore.SeedingTestBase),
         typeof(Microsoft.EntityFrameworkCore.SerializationTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.SingletonInterceptorsTestBase<>),
         typeof(Microsoft.EntityFrameworkCore.StoreGeneratedFixupTestBase<>),
