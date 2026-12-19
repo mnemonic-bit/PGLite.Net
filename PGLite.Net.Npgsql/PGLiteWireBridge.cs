@@ -35,7 +35,6 @@ internal sealed class PGLiteWireBridge : IDisposable
                 SslMode = SslMode.Disable,
                 GssEncryptionMode = GssEncryptionMode.Disable,
                 Pooling = false,
-                Enlist = false,
                 CancellationTimeout = -1,
             };
             DataSource = NpgsqlDataSource.Create(settings.ConnectionString);

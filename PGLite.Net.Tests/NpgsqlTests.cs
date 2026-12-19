@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Transactions;
 using AwesomeAssertions;
 using Npgsql;
 
@@ -7,6 +8,24 @@ namespace PGLiteNet;
 
 public sealed class NpgsqlTests
 {
+    [Fact]
+    public async Task EnlistsNpgsqlCommandsInTheAmbientTransaction()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        await using (var create = dataSource.CreateCommand("CREATE TABLE items (id int)"))
+            await create.ExecuteNonQueryAsync();
+
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await using var insert = dataSource.CreateCommand("INSERT INTO items VALUES (1)");
+            await insert.ExecuteNonQueryAsync();
+        }
+
+        await using var check = dataSource.CreateCommand("SELECT count(*) FROM items");
+        (await check.ExecuteScalarAsync()).Should().Be(0L);
+    }
+
     [Fact]
     public async Task BindsParametersAndCommitsOrRollsBackTransactions()
     {

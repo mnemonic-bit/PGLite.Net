@@ -1,3 +1,4 @@
+using System.Transactions;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
 
@@ -5,6 +6,24 @@ namespace PGLiteNet;
 
 public sealed class EntityFrameworkTests
 {
+    [Fact]
+    public async Task ReusesTheAmbientTransactionAcrossSaveChanges()
+    {
+        using var db = new PGLite();
+        await using var context = new ItemsContext(Options(db));
+        await context.Database.EnsureCreatedAsync();
+
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            context.Items.Add(new Item { Label = "first" });
+            (await context.SaveChangesAsync()).Should().Be(1);
+            context.Items.Add(new Item { Label = "second" });
+            (await context.SaveChangesAsync()).Should().Be(1);
+        }
+
+        (await context.Items.CountAsync()).Should().Be(0);
+    }
+
     [Fact]
     public async Task CreatesSchemaAndPerformsCrudAcrossContexts()
     {
