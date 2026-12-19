@@ -12,10 +12,12 @@ internal sealed class PGLiteWireBridge : IDisposable
     private const string DatabaseName = "template1";
     private const string UserName = "postgres";
     private const int MaxFrameLength = 64 * 1024 * 1024;
+    private const int MaxAuthenticatingClients = 16;
     private readonly PGLite _database;
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _stopping = new();
     private readonly SemaphoreSlim _sessionSlot = new(1);
+    private readonly SemaphoreSlim _authenticationSlots = new(MaxAuthenticatingClients, MaxAuthenticatingClients);
     private readonly string _password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly Task _server;
 
@@ -46,6 +48,7 @@ internal sealed class PGLiteWireBridge : IDisposable
             _listener.Stop();
             _stopping.Dispose();
             _sessionSlot.Dispose();
+            _authenticationSlots.Dispose();
             throw;
         }
     }
@@ -61,6 +64,11 @@ internal sealed class PGLiteWireBridge : IDisposable
             while (!stopping.IsCancellationRequested)
             {
                 var client = await _listener.AcceptTcpClientAsync(stopping).ConfigureAwait(false);
+                if (!_authenticationSlots.Wait(0))
+                {
+                    client.Dispose();
+                    continue;
+                }
                 clients.RemoveWhere(task => task.IsCompletedSuccessfully);
                 clients.Add(Task.Run(() => HandleClientAsync(client, stopping)));
             }
@@ -80,11 +88,19 @@ internal sealed class PGLiteWireBridge : IDisposable
         {
             try
             {
-                client.NoDelay = true;
-                var stream = client.GetStream();
                 using var startup = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-                startup.CancelAfter(TimeSpan.FromSeconds(15));
-                if (!await AuthenticateAsync(stream, startup.Token).ConfigureAwait(false)) return;
+                NetworkStream stream;
+                try
+                {
+                    client.NoDelay = true;
+                    stream = client.GetStream();
+                    startup.CancelAfter(TimeSpan.FromSeconds(15));
+                    if (!await AuthenticateAsync(stream, startup.Token).ConfigureAwait(false)) return;
+                }
+                finally
+                {
+                    _authenticationSlots.Release();
+                }
 
                 await _sessionSlot.WaitAsync(startup.Token).ConfigureAwait(false);
                 try
@@ -219,6 +235,7 @@ internal sealed class PGLiteWireBridge : IDisposable
             _listener.Stop();
             _stopping.Dispose();
             _sessionSlot.Dispose();
+            _authenticationSlots.Dispose();
             DataSource.Dispose();
         }
     }

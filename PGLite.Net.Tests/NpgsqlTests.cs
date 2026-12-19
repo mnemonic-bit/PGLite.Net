@@ -168,6 +168,39 @@ public sealed class NpgsqlTests
     }
 
     [Fact]
+    public async Task RefusesConnectionsWhenAuthenticationSlotsAreFull()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var stalled = new List<TcpClient>();
+        try
+        {
+            for (var i = 0; i < 16; i++)
+            {
+                var tcp = new TcpClient();
+                stalled.Add(tcp);
+                await tcp.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+                var stream = tcp.GetStream();
+                await stream.WriteAsync(new byte[] { 0, 0, 0, 8, 4, 210, 22, 47 }, timeout.Token);
+                var reply = new byte[1];
+                await stream.ReadExactlyAsync(reply, timeout.Token);
+                reply[0].Should().Be((byte)'N');
+            }
+
+            using var overflow = new TcpClient();
+            await overflow.ConnectAsync(IPAddress.Loopback, settings.Port, timeout.Token);
+            (await overflow.GetStream().ReadAsync(new byte[1], timeout.Token)).Should().Be(0);
+        }
+        finally
+        {
+            foreach (var tcp in stalled)
+                tcp.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task RefusesSslAndRejectsUnauthenticatedClients()
     {
         using var db = new PGLite();
