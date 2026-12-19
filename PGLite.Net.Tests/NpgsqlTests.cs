@@ -9,6 +9,28 @@ namespace PGLiteNet;
 public sealed class NpgsqlTests
 {
     [Fact]
+    public async Task AuthenticatedClientCanWaitLongerThanTheAuthenticationDeadline()
+    {
+        using var db = new PGLite();
+        var dataSource = db.GetNpgsqlDataSource();
+        await using var first = await dataSource.OpenConnectionAsync();
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString) { Timeout = 35 };
+        await using var second = first.CloneWith(settings.ConnectionString);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var open = second.OpenAsync(deadline.Token);
+
+        var authDeadlinePassed = Task.Delay(TimeSpan.FromSeconds(17), deadline.Token);
+        if (await Task.WhenAny(open, authDeadlinePassed) == open)
+            await open;
+        open.IsCompleted.Should().BeFalse();
+
+        await first.CloseAsync();
+        await open;
+        await using var command = new NpgsqlCommand("SELECT 1", second);
+        (await command.ExecuteScalarAsync(deadline.Token)).Should().Be(1);
+    }
+
+    [Fact]
     public void StartsPostgresBeforeOpeningTheFirstConnection()
     {
         var directory = Directory.CreateTempSubdirectory();

@@ -88,12 +88,12 @@ internal sealed class PGLiteWireBridge : IDisposable
         {
             try
             {
-                using var startup = CancellationTokenSource.CreateLinkedTokenSource(stopping);
                 NetworkStream stream;
                 try
                 {
                     client.NoDelay = true;
                     stream = client.GetStream();
+                    using var startup = CancellationTokenSource.CreateLinkedTokenSource(stopping);
                     startup.CancelAfter(TimeSpan.FromSeconds(15));
                     if (!await AuthenticateAsync(stream, startup.Token).ConfigureAwait(false)) return;
                 }
@@ -102,7 +102,19 @@ internal sealed class PGLiteWireBridge : IDisposable
                     _authenticationSlots.Release();
                 }
 
-                await _sessionSlot.WaitAsync(startup.Token).ConfigureAwait(false);
+                using var queued = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                var available = _sessionSlot.WaitAsync(queued.Token);
+                var monitor = available.IsCompleted ? Task.CompletedTask : WatchQueuedClientAsync(client.Client, queued);
+                try
+                {
+                    await available.ConfigureAwait(false);
+                }
+                finally
+                {
+                    await queued.CancelAsync().ConfigureAwait(false);
+                    await monitor.ConfigureAwait(false);
+                }
+
                 try
                 {
                     await ServeSessionAsync(stream, stopping).ConfigureAwait(false);
@@ -117,6 +129,24 @@ internal sealed class PGLiteWireBridge : IDisposable
             {
             }
         }
+    }
+
+    private static async Task WatchQueuedClientAsync(Socket socket, CancellationTokenSource queued)
+    {
+        try
+        {
+            // The client must wait for ReadyForQuery before sending more frames.
+            await socket.ReceiveAsync(new byte[1].AsMemory(), SocketFlags.Peek, queued.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (queued.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (SocketException)
+        {
+        }
+
+        await queued.CancelAsync().ConfigureAwait(false);
     }
 
     private async Task ServeSessionAsync(NetworkStream stream, CancellationToken stopping)
