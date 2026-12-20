@@ -33,12 +33,14 @@ case "$major" in
         ;;
 esac
 
-patch="$builder/patches/postgresql-$major.patch"
-if ! git apply --check --whitespace=nowarn "$patch"; then
-    echo "The PostgreSQL $major WASM port does not apply to $ref ($commit); a port for this upstream revision is required." >&2
-    exit 1
-fi
-git apply --whitespace=nowarn "$patch"
+series_dir="$builder/patches/postgresql-$major"
+while IFS= read -r patch; do
+    if ! git apply --check --whitespace=nowarn "$series_dir/$patch"; then
+        echo "The PostgreSQL $major WASM patch $patch does not apply to $ref ($commit); a port for this upstream revision is required." >&2
+        exit 1
+    fi
+    git apply --whitespace=nowarn "$series_dir/$patch"
+done < "$series_dir/series"
 git apply --whitespace=nowarn "$builder/patches/dotnet-initdb.patch"
 
 prefix=/tmp/pglite

@@ -1,0 +1,1208 @@
+diff --git a/pglite-wasm/interactive_one.c b/pglite-wasm/interactive_one.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..c520e2d149c7406c4ce30b4dc25dba89bdef0911
+--- /dev/null
++++ b/pglite-wasm/interactive_one.c
+@@ -0,0 +1,403 @@
++#include <unistd.h>  // access, unlink
++#define PGL_LOOP
++volatile sigjmp_buf local_sigjmp_buf;
++
++// track back how many ex raised in steps of the loop until sucessfull clear_error
++volatile int canary_ex = 0;
++
++extern void AbortTransaction(void);
++extern void CleanupTransaction(void);
++extern void ClientAuthentication(Port *port);
++
++extern int	ProcessStartupPacket(Port *port, bool ssl_done, bool gss_done);
++
++#define PG_MAX_AUTH_TOKEN_LENGTH	65535
++static char *
++recv_password_packet(Port *port) {
++	StringInfoData buf;
++	int			mtype;
++
++	pq_startmsgread();
++
++	/* Expect 'p' message type */
++	mtype = pq_getbyte();
++	if (mtype != 'p')
++	{
++		/*
++		 * If the client just disconnects without offering a password, don't
++		 * make a log entry.  This is legal per protocol spec and in fact
++		 * commonly done by psql, so complaining just clutters the log.
++		 */
++		if (mtype != EOF)
++			ereport(ERROR,
++					(errcode(ERRCODE_PROTOCOL_VIOLATION),
++					 errmsg("expected password response, got message type %d",
++							mtype)));
++		return NULL;			/* EOF or bad message type */
++	}
++
++	initStringInfo(&buf);
++	if (pq_getmessage(&buf, PG_MAX_AUTH_TOKEN_LENGTH))	/* receive password */
++	{
++		/* EOF - pq_getmessage already logged a suitable message */
++		pfree(buf.data);
++		return NULL;
++	}
++
++	/*
++	 * Apply sanity check: password packet length should agree with length of
++	 * contained string.  Note it is safe to use strlen here because
++	 * StringInfo is guaranteed to have an appended '\0'.
++	 */
++	if (strlen(buf.data) + 1 != buf.len)
++		ereport(ERROR,
++				(errcode(ERRCODE_PROTOCOL_VIOLATION),
++				 errmsg("invalid password packet size")));
++
++	/*
++	 * Don't allow an empty password. Libpq treats an empty password the same
++	 * as no password at all, and won't even try to authenticate. But other
++	 * clients might, so allowing it would be confusing.
++	 *
++	 * Note that this only catches an empty password sent by the client in
++	 * plaintext. There's also a check in CREATE/ALTER USER that prevents an
++	 * empty string from being stored as a user's password in the first place.
++	 * We rely on that for MD5 and SCRAM authentication, but we still need
++	 * this check here, to prevent an empty password from being used with
++	 * authentication methods that check the password against an external
++	 * system, like PAM, LDAP and RADIUS.
++	 */
++	if (buf.len == 1)
++		ereport(ERROR,
++				(errcode(ERRCODE_INVALID_PASSWORD),
++				 errmsg("empty password returned by client")));
++
++	/* Do not echo password to logs, for security. */
++	elog(DEBUG5, "received password packet");
++	return buf.data;
++}
++
++
++int md5Salt_len  = 4;
++char md5Salt[4];
++ClientSocket dummy_sock;
++
++static void io_init(bool in_auth, bool out_auth) {
++    ClientAuthInProgress = in_auth;
++#ifdef PG16
++	pq_init();					/* initialize libpq to talk to client */
++    MyProcPort = (Port *) calloc(1, sizeof(Port));
++#else
++    MyProcPort = pq_init(&dummy_sock);
++#endif
++	whereToSendOutput = DestRemote; /* now safe to ereport to client */
++
++    if (!MyProcPort) {
++        PDEBUG("# 155: io_init   --------- NO CLIENT (oom) ---------");
++        abort();
++    }
++#ifdef PG16
++    MyProcPort->canAcceptConnections = CAC_OK;
++#endif
++    ClientAuthInProgress = out_auth;
++    PDEBUG("\n\n\n# 165: io_init  --------- Ready for CLIENT ---------");
++}
++
++
++volatile bool is_wire = true;
++extern void pq_startmsgread(void);
++
++__attribute__((export_name("clear_error")))
++void
++clear_error() {
++    error_context_stack = NULL;
++    HOLD_INTERRUPTS();
++
++    disable_all_timeouts(false);	/* do first to avoid race condition */
++    QueryCancelPending = false;
++    idle_in_transaction_timeout_enabled = false;
++    idle_session_timeout_enabled = false;
++    DoingCommandRead = false;
++
++    pq_comm_reset();
++    EmitErrorReport();
++    debug_query_string = NULL;
++
++    AbortCurrentTransaction();
++
++    if (am_walsender)
++        WalSndErrorCleanup();
++
++    PortalErrorCleanup();
++    if (MyReplicationSlot != NULL)
++        ReplicationSlotRelease();
++#ifdef PG16
++    ReplicationSlotCleanup();
++#else
++    ReplicationSlotCleanup(false);
++#endif
++
++    MemoryContextSwitchTo(TopMemoryContext);
++    FlushErrorState();
++
++    if (doing_extended_query_message)
++        ignore_till_sync = true;
++
++    xact_started = false;
++
++    if (pq_is_reading_msg())
++        ereport(FATAL,
++                (errcode(ERRCODE_PROTOCOL_VIOLATION),
++                 errmsg("terminating connection because protocol synchronization was lost")));
++
++    RESUME_INTERRUPTS();
++
++    /*
++     * If we were handling an extended-query-protocol message, skip till next Sync.
++     * This also causes us not to issue ReadyForQuery (until we get Sync).
++     */
++
++    if (!ignore_till_sync)
++        send_ready_for_query = true;
++}
++
++void
++startup_auth() {
++    /* code is in handshake/auth domain so read whole msg now */
++    send_ready_for_query = false;
++
++    if (ProcessStartupPacket(MyProcPort, true, true) != STATUS_OK) {
++        PDEBUG("# 271: ProcessStartupPacket !OK");
++    } else {
++
++        sf_connected++;
++        PDEBUG("# 273: sending auth request");
++        //ClientAuthentication(MyProcPort);
++
++ClientAuthInProgress = true;
++        md5Salt[0]=0x01;
++        md5Salt[1]=0x23;
++        md5Salt[2]=0x45;
++        md5Salt[3]=0x56;
++        {
++            StringInfoData buf;
++            pq_beginmessage(&buf, 'R');
++            pq_sendint32(&buf, (int32) AUTH_REQ_MD5);
++            if (md5Salt_len > 0)
++                pq_sendbytes(&buf, md5Salt, md5Salt_len);
++            pq_endmessage(&buf);
++            pq_flush();
++        }
++    }
++}
++
++
++void
++startup_pass(bool check) {
++    // auth 'p'
++    if (check) {
++        char *passwd = recv_password_packet(MyProcPort);
++        PDEBUG("# 223: auth recv password: md5***");
++        /*
++        // TODO: CheckMD5Auth
++            if (passwd == NULL)
++                return STATUS_EOF;
++            if (shadow_pass)
++                result = md5_crypt_verify(port->user_name, shadow_pass, passwd, md5Salt, md5Salt_len, logdetail);
++            else
++                result = STATUS_ERROR;
++        */
++        pfree(passwd);
++    } else {
++        PDEBUG("# 310: auth skip");
++    }
++    ClientAuthInProgress = false;
++
++    {
++        StringInfoData buf;
++        pq_beginmessage(&buf, 'R');
++        pq_sendint32(&buf, (int32) AUTH_REQ_OK);
++        pq_endmessage(&buf);
++    }
++
++    BeginReportingGUCOptions();
++    pgstat_report_connect(MyDatabaseId);
++    {
++        StringInfoData buf;
++        pq_beginmessage(&buf, 'K');
++        pq_sendint32(&buf, (int32) MyProcPid);
++        pq_sendint32(&buf, (int32) MyCancelKey);
++        pq_endmessage(&buf);
++    }
++PDEBUG("# 330: TODO: set a pgl started flag");
++    send_ready_for_query = true;
++    ignore_till_sync = false;
++    volatile int sf_connected = 0;
++}
++
++__attribute__((export_name("interactive_one"))) void
++interactive_one(int packetlen, int peek) {
++    // int	peek = -1;  /* preview of firstchar with no pos change */
++	int firstchar = 0;  /* character read from getc() */
++    bool pipelining = true;
++	StringInfoData input_message;
++	StringInfoData *inBuf;
++    FILE *stream ;
++    FILE *fp = NULL;
++    // int packetlen;
++
++    bool had_notification = notifyInterruptPending;
++    bool notified = false;
++    // send_ready_for_query = false;
++
++    if (!MyProcPort) {
++        PDEBUG("# 353: client created");
++        io_init(is_wire, false);
++    }
++
++#if PGDEBUG
++    puts("\n\n# 369: interactive_one");
++    if (notifyInterruptPending)
++        PDEBUG("# 371: has notification !");
++#endif
++
++    MemoryContextSwitchTo(MessageContext);
++    MemoryContextReset(MessageContext);
++
++    initStringInfo(&input_message);
++
++    inBuf = &input_message;
++
++	InvalidateCatalogSnapshotConditionally();
++
++	if (send_ready_for_query) {
++
++		if (IsAbortedTransactionBlockState()) {
++			PDEBUG("@@@@ TODO 403: idle in transaction (aborted)");
++		}
++		else if (IsTransactionOrTransactionBlock()) {
++			PDEBUG("@@@@ TODO 406: idle in transaction");
++		} else {
++			if (notifyInterruptPending) {
++				ProcessNotifyInterrupt(false);
++                notified = true;
++            }
++        }
++        send_ready_for_query = false;
++    }
++
++    DoingCommandRead = true;
++
++    whereToSendOutput = DestRemote;
++
++#if PGDEBUG
++    if (packetlen)
++        IO[packetlen]=0; // wire blocks are not zero terminated
++    printf("\n# 524: fd=%d is_embed=%d is_repl=%d is_wire=%d fd %s,len=%d peek=%d [%s]\n", MyProcPort->sock, is_embed, is_repl, is_wire, PGS_OLOCK, packetlen, peek, IO);
++#endif
++
++    resetStringInfo(inBuf);
++
++    if (packetlen<2) {
++        puts("# 536: WARNING: empty packet");
++        goto return_early;
++    }
++
++incoming:
++#if defined(__EMSCRIPTEN__) || defined(__wasi__) //PGDEBUG
++#   include "pgl_sjlj.c"
++#else
++    #error "sigsetjmp unsupported"
++#endif // wasi
++
++
++    while (pipelining) {
++        DoingCommandRead = true;
++        if (is_wire) {
++            /* wire on a socket may auth */
++            /* would be handled as error by pg_proto block */
++            if (peek==0) {
++                PDEBUG("# 540: handshake/auth");
++                startup_auth();
++                PDEBUG("# 542: auth request");
++                break;
++            }
++
++            if (peek==112) {
++                PDEBUG("# 547: password");
++                startup_pass(true);
++                break;
++            }
++
++            firstchar = SocketBackend(inBuf);
++
++            pipelining = pq_buffer_remaining_data()>0;
++#if PGDEBUG
++            if (!pipelining) {
++                printf("# 556: end of wire, rfq=%d\n", send_ready_for_query);
++            } else {
++                printf("# 558: no end of wire -> pipelining, rfq=%d\n", send_ready_for_query);
++            }
++#endif
++        } else {
++            /* nowire */
++            // pipelining = false;
++            if (firstchar == EOF && inBuf->len == 0) {
++                firstchar = EOF;
++            } else {
++                appendStringInfoChar(inBuf, (char) '\0');
++            	firstchar = 'Q';
++            }
++        }
++        DoingCommandRead = false;
++
++        if (!ignore_till_sync) {
++            /* initially, or after error */
++            // send_ready_for_query = true;
++            if (notifyInterruptPending)
++               ProcessClientReadInterrupt(true);
++        } else {
++            /* ignoring till sync will skip all pipeline */
++            if (firstchar != EOF) {
++                if (firstchar != 'S') {
++                    continue;
++                }
++            }
++        }
++
++        #include "pg_proto.c"
++
++        if (pipelining) {
++            pipelining = pq_buffer_remaining_data()>0;
++            if (pipelining && send_ready_for_query) {
++puts("# 631:  PIPELINING + rfq");
++                ReadyForQuery(whereToSendOutput);
++                send_ready_for_query = false;
++            }
++        }
++    }
++
++wire_flush:
++    if (!ClientAuthInProgress) {
++        /* process notifications (SYNC) */
++        if (notifyInterruptPending)
++           ProcessNotifyInterrupt(false);
++        if (send_ready_for_query) {
++            PDEBUG("# 602: end packet - sending rfq\n");
++            ReadyForQuery(DestRemote);
++            //done at postgres.c 4623
++            send_ready_for_query = false;
++        } else {
++            PDEBUG("# 606: end packet - with no rfq\n");
++        }
++    } else {
++        PDEBUG("# 609: end packet (ClientAuthInProgress - no rfq)\n");
++    }
++
++return_early:;
++    // reset EX counter
++    canary_ex = 0;
++    pq_flush();
++}
++
++#undef PGL_LOOP
+\ No newline at end of file
+diff --git a/pglite-wasm/pg_proto.c b/pglite-wasm/pg_proto.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ba14a846e5db0f50e6d65801348fceb19cc3488
+--- /dev/null
++++ b/pglite-wasm/pg_proto.c
+@@ -0,0 +1,342 @@
++/*
++ * this file is used by both interactive_file ( initdb boot/single )
++ * and interactive_one()
++ *
++ */
++    switch (firstchar)
++    {
++	    case 'Q':			/* PqMsg_Query : simple query */
++		    {
++			    const char *query_string;
++
++			    /* Set statement_timestamp() */
++			    SetCurrentStatementStartTimestamp();
++
++			    query_string = pq_getmsgstring(&input_message);
++			    pq_getmsgend(&input_message);
++
++			    if (am_walsender) {
++				    if (!exec_replication_command(query_string))
++					    exec_simple_query(query_string);
++			    } else
++				    exec_simple_query(query_string);
++
++                // valgrind_report_error_query(query_string);
++
++			    send_ready_for_query = true;
++		    }
++		    break;
++
++	    case 'P':			/* PqMsg_Parse : exec_parse_message */
++		    {
++			    const char *stmt_name;
++			    const char *query_string;
++			    int			numParams;
++			    Oid		   *paramTypes = NULL;
++
++			    forbidden_in_wal_sender(firstchar);
++
++			    /* Set statement_timestamp() */
++			    SetCurrentStatementStartTimestamp();
++
++			    stmt_name = pq_getmsgstring(&input_message);
++			    query_string = pq_getmsgstring(&input_message);
++			    numParams = pq_getmsgint(&input_message, 2);
++
++			    if (numParams > 0) {
++				    paramTypes = palloc_array(Oid, numParams);
++				    for (int i = 0; i < numParams; i++)
++					    paramTypes[i] = pq_getmsgint(&input_message, 4);
++			    }
++
++			    pq_getmsgend(&input_message);
++
++			    exec_parse_message(query_string, stmt_name,
++							       paramTypes, numParams);
++			    //valgrind_report_error_query(query_string);
++		    }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++send_ready_for_query = false;
++#endif
++#pragma warning "-------------------- /TEST ------------------"
++
++		    break;
++
++	    case 'B': 			/* PqMsg_Bind : exec_bind_message */
++            {
++		        forbidden_in_wal_sender(firstchar);
++
++		        /* Set statement_timestamp() */
++		        SetCurrentStatementStartTimestamp();
++
++		        /*
++		         * this message is complex enough that it seems best to put
++		         * the field extraction out-of-line
++		         */
++		        exec_bind_message(&input_message);
++
++		        /* exec_bind_message does valgrind_report_error_query */
++            }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++if (send_ready_for_query)
++    send_ready_for_query = !pipelining;
++#endif
++#pragma warning "-------------------- /TEST ------------------"
++
++		    break;
++
++	    case 'E':			/* PqMsg_Execute : execute */
++		    {
++			    const char *portal_name;
++			    int			max_rows;
++PDEBUG("# 82: exec_execute_message");
++			    forbidden_in_wal_sender(firstchar);
++
++			    /* Set statement_timestamp() */
++			    SetCurrentStatementStartTimestamp();
++
++			    portal_name = pq_getmsgstring(&input_message);
++			    max_rows = pq_getmsgint(&input_message, 4);
++			    pq_getmsgend(&input_message);
++
++			    exec_execute_message(portal_name, max_rows);
++
++			    /* exec_execute_message does valgrind_report_error_query */
++		    }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++if (send_ready_for_query)
++    send_ready_for_query = !pipelining;
++#endif
++
++#pragma warning "-------------------- /TEST ------------------"
++
++		    break;
++
++	    case 'F':			/* PqMsg_FunctionCall : fastpath function call */
++            {
++		        forbidden_in_wal_sender(firstchar);
++
++		        /* Set statement_timestamp() */
++		        SetCurrentStatementStartTimestamp();
++
++		        /* Report query to various monitoring facilities. */
++		        pgstat_report_activity(STATE_FASTPATH, NULL);
++		        set_ps_display("<FASTPATH>");
++
++		        /* start an xact for this function invocation */
++		        start_xact_command();
++
++		        /*
++		         * Note: we may at this point be inside an aborted
++		         * transaction.  We can't throw error for that until we've
++		         * finished reading the function-call message, so
++		         * HandleFunctionRequest() must check for it after doing so.
++		         * Be careful not to do anything that assumes we're inside a
++		         * valid transaction here.
++		         */
++
++		        /* switch back to message context */
++		        MemoryContextSwitchTo(MessageContext);
++
++		        HandleFunctionRequest(&input_message);
++
++		        /* commit the function-invocation transaction */
++		        finish_xact_command();
++
++	            // valgrind_report_error_query("fastpath function call");
++
++		        send_ready_for_query = true;
++            }
++		    break;
++
++	    case 'C':			/* PqMsg_Close / PqMsg_CommandComplete : close */
++		    {
++			    int			close_type;
++			    const char *close_target;
++
++			    forbidden_in_wal_sender(firstchar);
++
++			    close_type = pq_getmsgbyte(&input_message);
++			    close_target = pq_getmsgstring(&input_message);
++			    pq_getmsgend(&input_message);
++
++			    switch (close_type) {
++
++				    case 'S':
++					    if (close_target[0] != '\0')
++						    DropPreparedStatement(close_target, false);
++					    else
++					    {
++						    /* special-case the unnamed statement */
++						    drop_unnamed_stmt();
++					    }
++					    break;
++
++				    case 'P':
++					    {
++						    Portal		portal;
++
++						    portal = GetPortalByName(close_target);
++						    if (PortalIsValid(portal))
++							    PortalDrop(portal, false);
++					    }
++					    break;
++
++				    default:
++					    ereport(ERROR,
++							    (errcode(ERRCODE_PROTOCOL_VIOLATION),
++							     errmsg("invalid CLOSE message subtype %d",
++									    close_type)));
++					    break;
++			    }
++
++			    if (whereToSendOutput == DestRemote)
++				    pq_putemptymessage('3');	/* PqMsg_CloseComplete : CloseComplete */
++
++			    //valgrind_report_error_query("CLOSE message");
++		    }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++if (send_ready_for_query)
++    send_ready_for_query = !pipelining;
++#endif
++
++#pragma warning "-------------------- /TEST ------------------"
++		    break;
++
++	    case 'D':			/* PqMsg_Describe : describe */
++		    {
++			    int			describe_type;
++			    const char *describe_target;
++PDEBUG("# 187: exec_describe_ statement/portal");
++			    forbidden_in_wal_sender(firstchar);
++
++			    /* Set statement_timestamp() (needed for xact) */
++			    SetCurrentStatementStartTimestamp();
++
++			    describe_type = pq_getmsgbyte(&input_message);
++			    describe_target = pq_getmsgstring(&input_message);
++			    pq_getmsgend(&input_message);
++
++			    switch (describe_type) {
++				    case 'S':
++					    exec_describe_statement_message(describe_target);
++					    break;
++				    case 'P':
++					    exec_describe_portal_message(describe_target);
++					    break;
++				    default:
++					    ereport(ERROR,
++							    (errcode(ERRCODE_PROTOCOL_VIOLATION),
++							     errmsg("invalid DESCRIBE message subtype %d",
++									    describe_type)));
++					    break;
++			    }
++
++			    // valgrind_report_error_query("DESCRIBE message");
++		    }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++if (send_ready_for_query)
++    send_ready_for_query = !pipelining;
++#endif
++#pragma warning "-------------------- /TEST ------------------"
++
++		    break;
++
++	    case 'H':			/* PqMsg_Flush : flush */
++            {
++		        pq_getmsgend(&input_message);
++		        if (whereToSendOutput == DestRemote)
++			        pq_flush();
++            }
++		    break;
++
++	    case 'S':			/* PqMsg_Sync : sync */
++            {
++		        pq_getmsgend(&input_message);
++				/*
++				 * If pipelining was used, we may be in an implicit
++				 * transaction block. Close it before calling
++				 * finish_xact_command.
++				 */
++PDEBUG("# 259: EndImplicitTransactionBlock: pending");
++                EndImplicitTransactionBlock();
++		        finish_xact_command();
++		        //valgrind_report_error_query("SYNC message");
++    		    send_ready_for_query = true;
++            }
++#if defined(PGL_LOOP)
++if (notifyInterruptPending) {
++    PDEBUG("# 267: EndImplicitTransactionBlock: NOTIFICATION");
++} else {
++    PDEBUG("# 269: EndImplicitTransactionBlock: ok");
++}
++#endif
++		    break;
++
++		    /*
++		     * 'X' means that the frontend is closing down the socket. EOF
++		     * means unexpected loss of frontend connection. Either way,
++		     * perform normal shutdown.
++		     */
++	    case EOF:
++
++		    /* for the cumulative statistics system */
++		    pgStatSessionEndCause = DISCONNECT_CLIENT_EOF;
++
++		    /* FALLTHROUGH */
++
++	    case 'X':
++
++		    /*
++		     * Reset whereToSendOutput to prevent ereport from attempting
++		     * to send any more messages to client.
++		     */
++
++		    if (whereToSendOutput == DestRemote)
++			    whereToSendOutput = DestNone;
++
++		    /*
++		     * NOTE: if you are tempted to add more code here, DON'T!
++		     * Whatever you had in mind to do should be set up as an
++		     * on_proc_exit or on_shmem_exit callback, instead. Otherwise
++		     * it will fail to be called during other backend-shutdown
++		     * scenarios.
++		     */
++if (sf_connected) {
++    sf_connected--;
++} else {
++    PDEBUG("ERROR: more exits than connections");
++}
++PDEBUG("# 251:proc_exit/skip and repl stop"); //proc_exit(0);
++            ignore_till_sync = false;
++            send_ready_for_query = false;
++
++#if defined(PGL_LOOP)
++            pipelining = false ;
++    goto wire_flush; // take shortcut
++#endif
++            break;
++
++	    case 'd':			/* copy data */
++	    case 'c':			/* copy done */
++	    case 'f':			/* copy fail */
++
++		    /*
++		     * Accept but ignore these messages, per protocol spec; we
++		     * probably got here because a COPY failed, and the frontend
++		     * is still sending data.
++		     */
++		    break;
++
++	    default:
++		    ereport(FATAL,
++				    (errcode(ERRCODE_PROTOCOL_VIOLATION),
++				     errmsg("invalid frontend message type %d",
++						    firstchar)));
++    } // end switch
++
+diff --git a/pglite-wasm/pgl_sjlj.c b/pglite-wasm/pgl_sjlj.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..56bdde5cf97554a8d6f1e8d357ee36cd5ae7de25
+--- /dev/null
++++ b/pglite-wasm/pgl_sjlj.c
+@@ -0,0 +1,67 @@
++	if (sigsetjmp(local_sigjmp_buf, 1) != 0)
++	{
++#if !defined(INITDB_SINGLE)
++        clear_error();
++#else
++        error_context_stack = NULL;
++        HOLD_INTERRUPTS();
++
++        disable_all_timeouts(false);	// do first to avoid race condition
++        QueryCancelPending = false;
++        idle_in_transaction_timeout_enabled = false;
++        idle_session_timeout_enabled = false;
++        DoingCommandRead = false;
++
++        pq_comm_reset();
++        EmitErrorReport();
++        debug_query_string = NULL;
++
++        AbortCurrentTransaction();
++
++        if (am_walsender)
++            WalSndErrorCleanup();
++
++        PortalErrorCleanup();
++        if (MyReplicationSlot != NULL)
++            ReplicationSlotRelease();
++
++#ifdef PG16
++        ReplicationSlotCleanup();
++#else
++        ReplicationSlotCleanup(false);
++#endif
++
++        MemoryContextSwitchTo(TopMemoryContext);
++        FlushErrorState();
++
++        if (doing_extended_query_message)
++            ignore_till_sync = true;
++
++        xact_started = false;
++
++        if (pq_is_reading_msg())
++            ereport(FATAL,
++	                (errcode(ERRCODE_PROTOCOL_VIOLATION),
++	                 errmsg("terminating connection because protocol synchronization was lost")));
++
++        RESUME_INTERRUPTS();
++
++        // If we were handling an extended-query-protocol message, skip till next Sync.
++        // This also causes us not to issue ReadyForQuery (until we get Sync).
++
++        if (!ignore_till_sync)
++            send_ready_for_query = true;
++#endif
++
++#if !defined(INITDB_SINGLE)
++       if (pq_buffer_remaining_data()>0) {
++            if (canary_ex++ > 8)
++                abort();
++            goto incoming;
++       } else
++            goto wire_flush;
++#endif
++    }
++
++	PG_exception_stack = &local_sigjmp_buf;
++
+diff --git a/pglite/includes/pglite-comm.h b/pglite/includes/pglite-comm.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a84cbf406d2e25fff911c536992c1a52ee49653
+--- /dev/null
++++ b/pglite/includes/pglite-comm.h
+@@ -0,0 +1,88 @@
++#if defined(__EMSCRIPTEN__)
++
++#ifndef PGLITE_COMM_H
++#define PGLITE_COMM_H
++
++#include <emscripten/emscripten.h>
++
++volatile int querylen = 0;
++volatile FILE* queryfp = NULL;
++
++// read FROM JS
++// (i guess return number of bytes written)
++// ssize_t pglite_read(/* ignored */ int socket, void *buffer, size_t length,/* ignored */ int flags,/* ignored */ void *address,/* ignored */ socklen_t *address_len);
++//typedef ssize_t (*pglite_read_t)(/* ignored */ int socket, void *buffer, size_t length,/* ignored */ int flags,/* ignored */ void *address,/* ignored */ unsigned int *address_len);
++typedef ssize_t (*pglite_read_t)(void *buffer, size_t max_length);
++pglite_read_t pglite_read;
++
++// write TO JS
++// (i guess return number of bytes read)
++// ssize_t pglite_write(/* ignored */ int sockfd, const void *buf, size_t len, /* ignored */ int flags);
++// typedef ssize_t (*pglite_write_t)(/* ignored */ int sockfd, const void *buf, size_t len, /* ignored */ int flags);
++typedef ssize_t (*pglite_write_t)(void *buffer, size_t length);
++pglite_write_t pglite_write;
++
++__attribute__((export_name("set_read_write_cbs")))
++void
++set_read_write_cbs(pglite_read_t read_cb, pglite_write_t write_cb) {
++    pglite_read = read_cb;
++    pglite_write = write_cb;
++}
++
++int EMSCRIPTEN_KEEPALIVE fcntl(int __fd, int __cmd, ...) {
++	// dummy 
++	return 0;
++}
++
++int EMSCRIPTEN_KEEPALIVE setsockopt(int __fd, int __level, int __optname,
++	const void *__optval, socklen_t __optlen) {
++		// dummy 
++		return 0;
++}
++
++int EMSCRIPTEN_KEEPALIVE getsockopt(int __fd, int __level, int __optname,
++	void *__restrict __optval,
++	socklen_t *__restrict __optlen) {
++		// dummy 
++		return 0;
++}
++
++int EMSCRIPTEN_KEEPALIVE getsockname(int __fd, struct sockaddr * __addr,
++	socklen_t *__restrict __len) {
++		// dummy 
++		return 0;
++	}
++
++ssize_t EMSCRIPTEN_KEEPALIVE
++	recv(int __fd, void *__buf, size_t __n, int __flags) {
++		ssize_t got = pglite_read(__buf, __n);
++		return got;
++	}
++
++ssize_t EMSCRIPTEN_KEEPALIVE
++	send(int __fd, const void *__buf, size_t __n, int __flags) {
++		ssize_t wrote = pglite_write(__buf, __n);
++		return wrote;
++	}
++
++int EMSCRIPTEN_KEEPALIVE
++    connect(int socket, const struct sockaddr *address, socklen_t address_len) {
++		// dummy
++		return 0;
++	}
++
++struct pollfd {
++    int   fd;         /* file descriptor */
++    short events;     /* requested events */
++	short revents;    /* returned events */
++};
++
++int EMSCRIPTEN_KEEPALIVE
++    poll(struct pollfd fds[], ssize_t nfds, int timeout) {
++		// dummy
++		return nfds;
++	}
++
++#endif
++
++#endif // ifndef PGLITE_COMM_H
+\ No newline at end of file
+diff --git a/src/backend/commands/async.c b/src/backend/commands/async.c
+index 3d7d1e9becad8f1c977c1be7f35041129f0196c0..172692281bc298ce467083b8e353ad6e810e04fa 100644
+--- a/src/backend/commands/async.c
++++ b/src/backend/commands/async.c
+@@ -1651,8 +1651,12 @@ SignalBackends(void)
+ 		 * NotifyQueueLock; which is unlikely but certainly possible. So we
+ 		 * just log a low-level debug message if it happens.
+ 		 */
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++        HandleNotifyInterrupt();
++#else
+ 		if (SendProcSignal(pid, PROCSIG_NOTIFY_INTERRUPT, procnos[i]) < 0)
+ 			elog(DEBUG3, "could not signal backend with PID %d: %m", pid);
++#endif
+ 	}
+ 
+ 	pfree(pids);
+diff --git a/src/backend/libpq/be-secure.c b/src/backend/libpq/be-secure.c
+index 1663f36b6b80dc9838aafa66ad8f3038fa9688cd..b2e9260e8b1a6a3c69ee94fe0759cbff70cc1351 100644
+--- a/src/backend/libpq/be-secure.c
++++ b/src/backend/libpq/be-secure.c
+@@ -32,6 +32,10 @@
+ #include "tcop/tcopprot.h"
+ #include "utils/wait_event.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "pglite-comm.h"
++#endif
++
+ char	   *ssl_library;
+ char	   *ssl_cert_file;
+ char	   *ssl_key_file;
+diff --git a/src/backend/libpq/pqcomm.c b/src/backend/libpq/pqcomm.c
+index daa0696146d0e832b87422c6cc265f070dba4556..e022fa25082c39a869e86a7b04a00b62e149fed6 100644
+--- a/src/backend/libpq/pqcomm.c
++++ b/src/backend/libpq/pqcomm.c
+@@ -122,7 +122,6 @@ static char *PqSendBuffer;
+ static int	PqSendBufferSize;	/* Size send buffer */
+ static size_t PqSendPointer;	/* Next index to store a byte in PqSendBuffer */
+ static size_t PqSendStart;		/* Next index to send a byte in PqSendBuffer */
+-
+ static char PqRecvBuffer[PQ_RECV_BUFFER_SIZE];
+ static int	PqRecvPointer;		/* Next index to read a byte from PqRecvBuffer */
+ static int	PqRecvLength;		/* End of data available in PqRecvBuffer */
+@@ -181,7 +180,6 @@ pq_init(ClientSocket *client_sock)
+ 	port->sock = client_sock->sock;
+ 	memcpy(&port->raddr.addr, &client_sock->raddr.addr, client_sock->raddr.salen);
+ 	port->raddr.salen = client_sock->raddr.salen;
+-
+ 	/* fill in the server (local) address */
+ 	port->laddr.salen = sizeof(port->laddr.addr);
+ 	if (getsockname(port->sock,
+@@ -280,7 +278,6 @@ pq_init(ClientSocket *client_sock)
+ 	PqSendPointer = PqSendStart = PqRecvPointer = PqRecvLength = 0;
+ 	PqCommBusy = false;
+ 	PqCommReadingMsg = false;
+-
+ 	/* set up process-exit hook to close the socket */
+ 	on_proc_exit(socket_close, 0);
+ 
+@@ -310,7 +307,6 @@ pq_init(ClientSocket *client_sock)
+ 								  MyLatch, NULL);
+ 	AddWaitEventToSet(FeBeWaitSet, WL_POSTMASTER_DEATH, PGINVALID_SOCKET,
+ 					  NULL, NULL);
+-
+ 	/*
+ 	 * The event positions match the order we added them, but let's sanity
+ 	 * check them to be sure.
+diff --git a/src/backend/tcop/utility.c b/src/backend/tcop/utility.c
+index fa66b8017edea238d327011013594a6bded91b3a..1b17405ae4f9f904fac0720174b0c657cf97bd24 100644
+--- a/src/backend/tcop/utility.c
++++ b/src/backend/tcop/utility.c
+@@ -804,7 +804,7 @@ standard_ProcessUtility(PlannedStmt *pstmt,
+ 				ListenStmt *stmt = (ListenStmt *) parsetree;
+ 
+ 				CheckRestrictedOperation("LISTEN");
+-
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 				/*
+ 				 * We don't allow LISTEN in background processes, as there is
+ 				 * no mechanism for them to collect NOTIFY messages, so they'd
+@@ -820,7 +820,7 @@ standard_ProcessUtility(PlannedStmt *pstmt,
+ 					/* translator: %s is name of a SQL command, eg LISTEN */
+ 							 errmsg("cannot execute %s within a background process",
+ 									"LISTEN")));
+-
++#endif
+ 				Async_Listen(stmt->conditionname);
+ 			}
+ 			break;
+diff --git a/src/fe_utils/connect_utils.c b/src/fe_utils/connect_utils.c
+index 5ed9f3ba17b78b0fe2572def7d49145076e4f154..9be315ac0285bfc76c6bc79a44dab4f574d528c7 100644
+--- a/src/fe_utils/connect_utils.c
++++ b/src/fe_utils/connect_utils.c
+@@ -35,7 +35,7 @@ connectDatabase(const ConnParams *cparams, const char *progname,
+ 	PGconn	   *conn;
+ 	bool		new_pass;
+ 	static char *password = NULL;
+-
++puts("# 38:" __FILE__ "\r\n");
+ 	/* Callers must supply at least dbname; other params can be NULL */
+ 	Assert(cparams->dbname);
+ 
+@@ -84,9 +84,9 @@ connectDatabase(const ConnParams *cparams, const char *progname,
+ 		values[i++] = NULL;
+ 		Assert(i <= lengthof(keywords));
+ 
+-		new_pass = false;
++		new_pass = false; puts("# 87:" __FILE__ ": connectDatabase->PQconnectdbParams\r\n");
+ 		conn = PQconnectdbParams(keywords, values, true);
+-
++puts("# 89:" __FILE__ ": connectDatabase<-PQconnectdbParams\r\n");
+ 		if (!conn)
+ 			pg_fatal("could not connect to database %s: out of memory",
+ 					 cparams->dbname);
+@@ -118,7 +118,7 @@ connectDatabase(const ConnParams *cparams, const char *progname,
+ 
+ 	/* Start strict; callers may override this. */
+ 	PQclear(executeQuery(conn, ALWAYS_SECURE_SEARCH_PATH_SQL, echo));
+-
++puts("# 121:" __FILE__ ": connectDatabase->conn\r\n");
+ 	return conn;
+ }
+ 
+diff --git a/src/interfaces/libpq/fe-connect.c b/src/interfaces/libpq/fe-connect.c
+index 2f87961a71edeb7190c7102fcb5f5e190037aafc..4c81641d3904f02e0535c0d49248c33ee6a455ec 100644
+--- a/src/interfaces/libpq/fe-connect.c
++++ b/src/interfaces/libpq/fe-connect.c
+@@ -2033,7 +2033,7 @@ oom_error:
+ static int
+ connectNoDelay(PGconn *conn)
+ {
+-#ifdef	TCP_NODELAY
++#ifdef TCP_NODELAY
+ 	int			on = 1;
+ 
+ 	if (setsockopt(conn->sock, IPPROTO_TCP, TCP_NODELAY,
+@@ -2047,7 +2047,6 @@ connectNoDelay(PGconn *conn)
+ 		return 0;
+ 	}
+ #endif
+-
+ 	return 1;
+ }
+ 
+@@ -2409,7 +2408,6 @@ pqConnectDBStart(PGconn *conn)
+ 							 "libpq is incorrectly linked to backend functions\n");
+ 		goto connect_errReturn;
+ 	}
+-
+ 	/* Ensure our buffers are empty */
+ 	conn->inStart = conn->inCursor = conn->inEnd = 0;
+ 	conn->outCount = 0;
+@@ -2495,7 +2493,6 @@ pqConnectDBComplete(PGconn *conn)
+ 	for (;;)
+ 	{
+ 		int			ret = 0;
+-
+ 		/*
+ 		 * (Re)start the connect_timeout timer if it's active and we are
+ 		 * considering a different host than we were last time through.  If
+@@ -2510,7 +2507,7 @@ pqConnectDBComplete(PGconn *conn)
+ 			last_whichhost = conn->whichhost;
+ 			last_whichaddr = conn->whichaddr;
+ 		}
+-
++if(!flag) abort();
+ 		/*
+ 		 * Wait, if necessary.  Note that the initial state (just after
+ 		 * PQconnectStart) is to wait for the socket to select for writing.
+@@ -2541,6 +2538,7 @@ pqConnectDBComplete(PGconn *conn)
+ 				break;
+ 
+ 			default:
++
+ 				/* Just in case we failed to set it in PQconnectPoll */
+ 				conn->status = CONNECTION_BAD;
+ 				return 0;
+@@ -2625,7 +2623,6 @@ PQconnectPoll(PGconn *conn)
+ 			{
+ 				/* Load waiting data */
+ 				int			n = pqReadData(conn);
+-
+ 				if (n < 0)
+ 					goto error_return;
+ 				if (n == 0)
+@@ -2668,6 +2665,7 @@ keep_going:						/* We will come back to here until there is
+ 		conn->try_next_addr = false;
+ 	}
+ 
++
+ 	/* Time to advance to next connhost[] entry? */
+ 	if (conn->try_next_host)
+ 	{
+@@ -3218,7 +3216,6 @@ keep_going:						/* We will come back to here until there is
+ 				 * Now check (using getsockopt) that there is not an error
+ 				 * state waiting for us on the socket.
+ 				 */
+-
+ 				if (getsockopt(conn->sock, SOL_SOCKET, SO_ERROR,
+ 							   (char *) &optval, &optlen) == -1)
+ 				{
+@@ -3876,9 +3873,9 @@ keep_going:						/* We will come back to here until there is
+ 				/* OK, we have processed the message; mark data consumed */
+ 				conn->inStart = conn->inCursor;
+ 
+-				if (res != STATUS_OK)
++				if (res != STATUS_OK) {
+ 					goto error_return;
+-
++                }
+ 				/*
+ 				 * Just make sure that any data sent by pg_fe_sendauth is
+ 				 * flushed out.  Although this theoretically could block, it
+@@ -4272,7 +4269,6 @@ keep_going:						/* We will come back to here until there is
+ 	/* Unreachable */
+ 
+ error_return:
+-
+ 	/*
+ 	 * We used to close the socket at this point, but that makes it awkward
+ 	 * for those above us if they wish to remove this socket from their own
+diff --git a/src/interfaces/libpq/fe-misc.c b/src/interfaces/libpq/fe-misc.c
+index c76a9878cc5fc48b6e7cacd723060a82fede85d0..cef2682c2afd9505c96b6e3e05a537d718353f72 100644
+--- a/src/interfaces/libpq/fe-misc.c
++++ b/src/interfaces/libpq/fe-misc.c
+@@ -826,7 +826,11 @@ pqSendSome(PGconn *conn, int len)
+ 		int			sent;
+ 
+ #ifndef WIN32
++#if defined(__wasi__)
++        sent = send(conn->sock, ptr, len, 0);
++#else
+ 		sent = pqsecure_write(conn, ptr, len);
++#endif /* __wasi__ */
+ #else
+ 
+ 		/*
+@@ -959,7 +963,9 @@ pqFlush(PGconn *conn)
+ 
+ 		return pqSendSome(conn, conn->outCount);
+ 	}
+-
++#if defined(__wasi__)
++    sdk_sock_flush();
++#endif /* __wasi__ */
+ 	return 0;
+ }
+ 
+@@ -1040,6 +1046,9 @@ pqWriteReady(PGconn *conn)
+ static int
+ pqSocketCheck(PGconn *conn, int forRead, int forWrite, pg_usec_time_t end_time)
+ {
++#if defined(__wasi__)
++    return 1;
++#else
+ 	int			result;
+ 
+ 	if (!conn)
+@@ -1073,6 +1082,7 @@ pqSocketCheck(PGconn *conn, int forRead, int forWrite, pg_usec_time_t end_time)
+ 	}
+ 
+ 	return result;
++#endif
+ }
+ 
+ 
+diff --git a/src/interfaces/libpq/fe-secure.c b/src/interfaces/libpq/fe-secure.c
+index f628082337ebcbc89230c3d6dc2da8233c7e8767..7f170f55730db1f6461178d05792fa46e25a7748 100644
+--- a/src/interfaces/libpq/fe-secure.c
++++ b/src/interfaces/libpq/fe-secure.c
+@@ -45,6 +45,10 @@
+ #include "libpq-fe.h"
+ #include "libpq-int.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "pglite-comm.h"
++#endif
++
+ /*
+  * Macros to handle disabling and then restoring the state of SIGPIPE handling.
+  * On Windows, these are all no-ops since there's no SIGPIPEs.

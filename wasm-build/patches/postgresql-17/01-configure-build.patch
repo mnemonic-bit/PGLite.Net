@@ -1,0 +1,2357 @@
+diff --git a/src/Makefile.shlib b/src/Makefile.shlib
+index fa81f6ffdd6d936224ab97ba463ccbf125b1e88e..befb131d977c44de94e3f13771db7279523fde67 100644
+--- a/src/Makefile.shlib
++++ b/src/Makefile.shlib
+@@ -224,6 +224,34 @@ ifeq ($(SHLIB_EXPORTS),)
+   override CXXFLAGS += $(CXXFLAGS_SL_MODULE)
+ endif
+ 
++ifeq ($(PORTNAME), emscripten)
++  LINK.shared       = $(COMPILER) -shared -sSIDE_MODULE=1 -Wno-unused-function
++  ifdef soname
++    # emscripten uses unversioned shared libraries
++    shlib     = $(shlib_bare)
++    soname        = $(shlib_bare)
++  endif
++  BUILD.exports     = ( $(AWK) '/^[^\#]/ {printf "%s\n",$$1}' $< ) | sort -u >$@
++#  BUILD.exports     = ( echo '{ global:'; $(AWK) '/^[^\#]/ {printf "%s;\n",$$1}' $<; echo ' local: *; };' ) >$@
++  exports_file      = $(SHLIB_EXPORTS:%.txt=%.list)
++#  ifneq (,$(exports_file))
++#    LINK.shared     += -Wl,--version-script=$(exports_file)
++#  endif
++endif
++
++ifeq ($(PORTNAME), wasi)
++  LINK.shared       = wasi-shared
++  ifdef soname
++    # emscripten uses unversioned shared libraries
++    shlib     = $(shlib_bare)
++    soname        = $(shlib_bare)
++  endif
++  BUILD.exports     = ( echo '{ global:'; $(AWK) '/^[^\#]/ {printf "%s;\n",$$1}' $<; echo ' local: *; };' ) >$@
++  exports_file      = $(SHLIB_EXPORTS:%.txt=%.list)
++#  ifneq (,$(exports_file))
++#    LINK.shared     += -Wl,--version-script=$(exports_file)
++#  endif
++endif
+ 
+ ##
+ ## BUILD
+@@ -239,8 +267,11 @@ all-lib: lib$(NAME).pc
+ endif
+ 
+ all-static-lib: $(stlib)
+-
++ifdef wasi
++all-shared-lib: all-static-lib
++else
+ all-shared-lib: $(shlib)
++endif
+ 
+ # In this rule, "touch $@" works around a problem on some platforms wherein
+ # ar updates the library file's mod time with a value calculated to
+diff --git a/src/backend/Makefile b/src/backend/Makefile
+index 84302cc6dab7b12d8452705ec2916696a8b5d4b3..1c04efeab0099b313b993e70950761a1554f9932 100644
+--- a/src/backend/Makefile
++++ b/src/backend/Makefile
+@@ -37,9 +37,11 @@ LOCALOBJS += utils/probes.o
+ endif
+ endif
+ 
+-OBJS = \
++ONLYOBJS = \
+ 	$(LOCALOBJS) \
+-	$(SUBDIROBJS) \
++	$(SUBDIROBJS)
++OBJS = \
++	$(ONLYOBJS) \
+ 	$(top_builddir)/src/common/libpgcommon_srv.a \
+ 	$(top_builddir)/src/port/libpgport_srv.a
+ 
+@@ -60,6 +62,7 @@ override LDFLAGS := $(LDFLAGS) $(LDFLAGS_EX) $(LDFLAGS_EX_BE)
+ 
+ all: submake-libpgport submake-catalog-headers submake-utils-headers postgres $(POSTGRES_IMP)
+ 
++ifneq ($(PORTNAME), emscripten)
+ ifneq ($(PORTNAME), cygwin)
+ ifneq ($(PORTNAME), win32)
+ 
+@@ -68,6 +71,74 @@ postgres: $(OBJS)
+ 
+ endif
+ endif
++endif
++
++ifeq ($(PORTNAME), emscripten)
++AR ?= llvm-ar
++LIBPGCORE ?= libpgcore.a
++LIBPG = libpostgres.a
++LIBPGMAIN = libpgmain.a
++PGCORE = $(top_builddir)/src/common/libpgcommon_srv.a $(top_builddir)/src/port/libpgport_srv.a $(LIBPG)
++PGMAIN = main/main.o tcop/postgres.o
++PGLITE_MAIN = pglite-wasm/pg_main.c
++PGROOT=/install/pglite
++PGPRELOAD=--preload-file ${PGROOT}/share/postgresql@/tmp/pglite/share/postgresql --preload-file ${PGROOT}/lib/postgresql@/tmp/pglite/lib/postgresql --preload-file $(top_builddir)/other/password@/tmp/pglite/password --preload-file $(top_builddir)/other/PGPASSFILE@/home/web_user/.pgpass --preload-file $(top_builddir)/other/empty@/tmp/pglite/bin/postgres --preload-file $(top_builddir)/other/empty@/tmp/pglite/bin/initdb
++postgres: $(OBJS)
++	$(AR) rcs $(LIBPGMAIN) $(PGMAIN)
++	$(AR) rcs $(LIBPG) $(filter-out $(PGMAIN),$(call expand_subsys,$(ONLYOBJS)))
++	$(CC) -r -o $(top_builddir)/libpgcore.o -Wl,--whole-archive $(PGCORE)
++	$(AR) rcs $(LIBPGCORE) $(top_builddir)/libpgcore.o
++	COPTS="$(LOPTS)" $(CC) $(MAIN_MODULE) $(CFLAGS) $(LDFLAGS) -o $@$(X) $(LIBPGCORE) $(LIBPGMAIN) $(LIBS)
++
++# Extensions use functions from the core PG. These need to be exported by the emscripten compiler.
++# The following target gathers all extension imports + the default ones (included.pglite.imports),
++# excludes the one in excluded.pglite.imports and adds a leading _ to each.
++pglite-exported-functions:
++	$(MKDIR_P) '$(emscripten_imports_dir)'
++	cat $(top_builddir)/pglite-wasm/excluded.*.imports $(top_builddir)/src/interfaces/libpq/exports.list $(LIB_EXPORTS_DIR)/libossp-uuid.exports | sort -u > '$(top_builddir)/pglite-wasm/excluded.imports'
++	cat $(DESTDIR)$(emscripten_extension_imports_dir)/*.imports '$(top_builddir)/pglite-wasm/included.pglite.imports' | \
++	sort -u | \
++	grep -Fvx -f '$(top_builddir)/pglite-wasm/excluded.imports' | \
++	sed 's/^/_/' \
++	> '$(emscripten_imports_dir)/exported_functions.txt'
++
++# -sDYLINK_DEBUG=2 use this for debugging missing exported symbols (ex when an extension calls a pgcore function that hasn't been exported)
++# PGLITE_CFLAGS is something like "-O2" (aka release version) or "-g -gsource-map --no-wasm-opt" (aka debug version)
++# PGLITE_EMSCRIPTEN_FLAGS are the emscripten flags to be passed to the build. Ideally they would be completely transparent, such that we 
++# could build a libpglite with or without those flags (to switch between native and wasm builds)
++pglite: pglite-exported-functions
++	$(CC) $(CFLAGS) $(LDFLAGS) -DPG_PREFIX=/tmp/pglite -I$(top_builddir)/src/include -I$(top_builddir)/src/ -I$(top_builddir)/src/interfaces/libpq -o pglite.o -c $(top_builddir)/$(PGLITE_MAIN) -Wno-incompatible-pointer-types-discards-qualifiers
++	$(CC) \
++	$(PGLITE_CFLAGS) \
++	-fPIC -m32 -mno-bulk-memory -mnontrapping-fptoint -mno-reference-types -mno-sign-ext -mno-extended-const -mno-atomics -mno-tail-call -mno-multivalue -mno-relaxed-simd -mno-simd128 -mno-multimemory -mno-exception-handling -Wno-unused-command-line-argument -Wno-unreachable-code-fallthrough -Wno-unused-function -Wno-invalid-noreturn -Wno-declaration-after-statement -Wno-invalid-noreturn \
++	-DPG_PREFIX=/tmp/pglite -o pglite.html \
++        $(PGPRELOAD) \
++        -ferror-limit=1 \
++		-sEXPORTED_FUNCTIONS=@$(emscripten_imports_dir)/exported_functions.txt \
++        -I./src/include -I./src/ -I./src/interfaces/libpq \
++        -L/install/libs/lib -L$(top_builddir) -L$(top_builddir)/src/interfaces/libpq/ -L. \
++        pglite.o \
++		-Ldict_snowball \
++		-lxslt \
++        -lpgcore \
++        -lnodefs.js -lidbfs.js -lxml2 -lz
++endif
++
++ifeq ($(PORTNAME), wasi)
++AR ?= llvm-ar
++LIBPGCORE ?= $(top_builddir)/libpgcore.a
++LIBPG = $(top_builddir)/libpostgres.a
++PGCORE = $(top_builddir)/src/common/libpgcommon_srv.a $(top_builddir)/src/port/libpgport_srv.a $(LIBPG)
++PGMAIN = main/main.o tcop/postgres.o
++postgres: $(OBJS)
++	$(AR) rcs $(top_builddir)/libpgmain.a $(PGMAIN)
++	$(AR) rcs $(LIBPG) $(filter-out $(PGMAIN),$(call expand_subsys,$(ONLYOBJS)))
++	$(CC) -r -o $(top_builddir)/libpgcore.o -Wl,--whole-archive $(PGCORE)
++	$(AR) rcs $(LIBPGCORE) $(top_builddir)/libpgcore.o
++	COPTS="$(LOPTS)" $(CC) $(MAIN_MODULE) $(CFLAGS) $(LDFLAGS) -nostartfiles -o $@ $(LIBPGCORE) $(top_builddir)/libpgmain.a $(LIBS)
++	mv $@ $@.wasi
++	touch $@
++endif
+ 
+ ifeq ($(PORTNAME), cygwin)
+ 
+@@ -180,6 +251,11 @@ ifeq ($(PORTNAME), win32)
+ ifeq ($(MAKE_DLL), true)
+ 	$(INSTALL_DATA) libpostgres.a '$(DESTDIR)$(libdir)/libpostgres.a'
+ endif
++endif
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_DATA) $(LIBPG) '$(DESTDIR)$(libdir)/libpostgres.a'
++	$(INSTALL_DATA) $(LIBPGCORE) '$(DESTDIR)$(libdir)/libpgcore.a'
++	$(INSTALL_DATA) $(LIBPGMAIN) '$(DESTDIR)$(libdir)/libpgmain.a'
+ endif
+ 	$(MAKE) -C catalog install-data
+ 	$(MAKE) -C tsearch install-data
+@@ -201,6 +277,9 @@ ifeq ($(MAKE_EXPORTS), true)
+ 	$(INSTALL_DATA) $(POSTGRES_IMP) '$(DESTDIR)$(pkglibdir)/$(POSTGRES_IMP)'
+ 	$(INSTALL_PROGRAM) $(MKLDEXPORT) '$(DESTDIR)$(pgxsdir)/$(MKLDEXPORT_DIR)/mkldexport.sh'
+ endif
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) postgres.wasm '$(DESTDIR)$(bindir)/postgres.wasm'
++endif
+ 
+ .PHONY: install-bin
+ 
+@@ -221,6 +300,16 @@ ifeq ($(MAKE_EXPORTS), true)
+ 	$(MKDIR_P) '$(DESTDIR)$(pgxsdir)/$(MKLDEXPORT_DIR)'
+ endif
+ 
++ifeq ($(PORTNAME), emscripten)
++install-pglite: pglite
++	$(INSTALL_PROGRAM) pglite.html '$(DESTDIR)$(bindir)/pglite.html'
++	$(INSTALL_PROGRAM) pglite.wasm '$(DESTDIR)$(bindir)/pglite.wasm'
++	$(INSTALL_PROGRAM) pglite.js '$(DESTDIR)$(bindir)/pglite.js'
++	$(INSTALL_PROGRAM) pglite.data '$(DESTDIR)$(bindir)/pglite.data'
++endif
++
++.PHONY: install-pglite
++
+ 
+ ##########################################################################
+ 
+@@ -239,6 +328,16 @@ ifeq ($(PORTNAME), win32)
+ ifeq ($(MAKE_DLL), true)
+ 	rm -f '$(DESTDIR)$(libdir)/libpostgres.a'
+ endif
++endif
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(libdir)/libpostgres.a'
++	rm -f '$(DESTDIR)$(libdir)/libpgcore.a'
++	rm -f '$(DESTDIR)$(libdir)/libpgmain.a'
++	rm -f '$(DESTDIR)$(bindir)/postgres.wasm'
++	rm -f '$(DESTDIR)$(bindir)/pglite.wasm'
++	rm -f '$(DESTDIR)$(bindir)/pglite.html'
++	rm -f '$(DESTDIR)$(bindir)/pglite.js'
++	rm -f '$(DESTDIR)$(bindir)/pglite.data'
+ endif
+ 	$(MAKE) -C catalog uninstall-data
+ 	$(MAKE) -C tsearch uninstall-data
+@@ -261,6 +360,12 @@ endif
+ ifeq ($(PORTNAME), win32)
+ 	rm -f postgres.dll libpostgres.a $(WIN32RES)
+ endif
++ifeq ($(PORTNAME), emscripten)
++	rm -f postgres.wasm libpostgres.a libpgcore.a libpgmain.a pglite.o pglite.html pglite.js pglite.wasm pglite.data
++endif
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(emscripten_imports_dir)/exported_functions.txt'
++endif
+ 
+ distclean: clean
+ # generated by configure
+diff --git a/src/bin/initdb/Makefile b/src/bin/initdb/Makefile
+index 031cc77c9d61bdf616602898182c543863ee3eff..a960ce6580188fd44b4742954675f676887e59d8 100644
+--- a/src/bin/initdb/Makefile
++++ b/src/bin/initdb/Makefile
+@@ -47,16 +47,25 @@ localtime.c: % : $(top_srcdir)/src/timezone/%
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) initdb$(X) '$(DESTDIR)$(bindir)/initdb$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) initdb.wasm '$(DESTDIR)$(bindir)/initdb.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/initdb$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/initdb.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f initdb$(X) $(OBJS) localtime.c
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f initdb.wasm
++endif
+ 
+ # ensure that changes in datadir propagate into object file
+ initdb.o: initdb.c $(top_builddir)/src/Makefile.global
+diff --git a/src/bin/pg_amcheck/Makefile b/src/bin/pg_amcheck/Makefile
+index f9488c447a887a2094ed92286b857b925801c726..765032692b22aa9feec1f97e49963e7d6d9cadb6 100644
+--- a/src/bin/pg_amcheck/Makefile
++++ b/src/bin/pg_amcheck/Makefile
+@@ -33,16 +33,25 @@ pg_amcheck: $(OBJS) | submake-libpq submake-libpgport submake-libpgfeutils
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_amcheck$(X) '$(DESTDIR)$(bindir)/pg_amcheck$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_amcheck.wasm '$(DESTDIR)$(bindir)/pg_amcheck.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_amcheck$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_amcheck.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_amcheck$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_amcheck.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_archivecleanup/Makefile b/src/bin/pg_archivecleanup/Makefile
+index 93fd703f22591e2c901b2e036625a114fb846660..aaeac7ffd352433ad0dcf2ac23660c4e16995b8c 100644
+--- a/src/bin/pg_archivecleanup/Makefile
++++ b/src/bin/pg_archivecleanup/Makefile
+@@ -18,16 +18,25 @@ pg_archivecleanup: $(OBJS) | submake-libpgport
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_archivecleanup$(X) '$(DESTDIR)$(bindir)/pg_archivecleanup$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_archivecleanup.wasm '$(DESTDIR)$(bindir)/pg_archivecleanup.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_archivecleanup$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_archivecleanup.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_archivecleanup$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_archivecleanup.wasm
++endif	
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_basebackup/Makefile b/src/bin/pg_basebackup/Makefile
+index 26c53e473f5601976796cfe3f9297a6945ef9713..9b5df3ca2ecd3aebc191fe19d5c621b0487145ea 100644
+--- a/src/bin/pg_basebackup/Makefile
++++ b/src/bin/pg_basebackup/Makefile
+@@ -63,6 +63,12 @@ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_createsubscriber$(X) '$(DESTDIR)$(bindir)/pg_createsubscriber$(X)'
+ 	$(INSTALL_PROGRAM) pg_receivewal$(X) '$(DESTDIR)$(bindir)/pg_receivewal$(X)'
+ 	$(INSTALL_PROGRAM) pg_recvlogical$(X) '$(DESTDIR)$(bindir)/pg_recvlogical$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_basebackup.wasm '$(DESTDIR)$(bindir)/pg_basebackup.wasm'
++	$(INSTALL_PROGRAM) pg_createsubscriber.wasm '$(DESTDIR)$(bindir)/pg_createsubscriber.wasm'
++	$(INSTALL_PROGRAM) pg_receivewal.wasm '$(DESTDIR)$(bindir)/pg_receivewal.wasm'
++	$(INSTALL_PROGRAM) pg_recvlogical.wasm '$(DESTDIR)$(bindir)/pg_recvlogical.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+@@ -72,12 +78,21 @@ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_createsubscriber$(X)'
+ 	rm -f '$(DESTDIR)$(bindir)/pg_receivewal$(X)'
+ 	rm -f '$(DESTDIR)$(bindir)/pg_recvlogical$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_basebackup.wasm'
++	rm -f '$(DESTDIR)$(bindir)/pg_createsubscriber.wasm'
++	rm -f '$(DESTDIR)$(bindir)/pg_receivewal.wasm'
++	rm -f '$(DESTDIR)$(bindir)/pg_recvlogical.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_basebackup$(X) pg_createsubscriber$(X) pg_receivewal$(X) pg_recvlogical$(X) \
+ 		$(BBOBJS) pg_createsubscriber.o pg_receivewal.o pg_recvlogical.o \
+ 		$(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_basebackup.wasm pg_createsubscriber.wasm pg_receivewal.wasm pg_recvlogical.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_checksums/Makefile b/src/bin/pg_checksums/Makefile
+index 31de5fb4673449817ad688bf67d543cb21edc706..f524f483fe2a76ac05b7a4fcbeac21b361f77f55 100644
+--- a/src/bin/pg_checksums/Makefile
++++ b/src/bin/pg_checksums/Makefile
+@@ -29,16 +29,25 @@ pg_checksums: $(OBJS) | submake-libpgport
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_checksums$(X) '$(DESTDIR)$(bindir)/pg_checksums$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_checksums.wasm '$(DESTDIR)$(bindir)/pg_checksums.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_checksums$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_checksums.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_checksums$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_checksums.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_combinebackup/Makefile b/src/bin/pg_combinebackup/Makefile
+index c3729755ba4baa805024f67110480c11cc9684fd..167ec4be960f0ebc5c609a508c4eca00913b4f5d 100644
+--- a/src/bin/pg_combinebackup/Makefile
++++ b/src/bin/pg_combinebackup/Makefile
+@@ -35,16 +35,25 @@ pg_combinebackup: $(OBJS) | submake-libpgport submake-libpgfeutils
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_combinebackup$(X) '$(DESTDIR)$(bindir)/pg_combinebackup$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_combinebackup.wasm '$(DESTDIR)$(bindir)/pg_combinebackup.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_combinebackup$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_combinebackup.wasm'
++endif
+ 
+ clean distclean maintainer-clean:
+ 	rm -f pg_combinebackup$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_combinebackup.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_config/Makefile b/src/bin/pg_config/Makefile
+index c54f68c9daddd96d1573160ce9b628e2fb4d69bb..41c0119270d9d0201595440ea5038111e6345696 100644
+--- a/src/bin/pg_config/Makefile
++++ b/src/bin/pg_config/Makefile
+@@ -19,23 +19,48 @@ OBJS = \
+ 	$(WIN32RES) \
+ 	pg_config.o
+ 
++all:
++ifeq ($(PORTNAME), emscripten)
+ all: pg_config
++else 
++all: pg_config
++endif
+ 
+ pg_config: $(OBJS) | submake-libpgport
+ 	$(CC) $(CFLAGS) $(OBJS) $(LDFLAGS) $(LDFLAGS_EX) $(LIBS) -o $@$(X)
+ 
++# the emscripten build generates multiple "runnable" files (.cjs/.mjs + .wasm)
++# but other postgres tools expect exacly 'pg_config' as an executable 
++# we create a pg_config link to run_pg_config.mjs, which in turn calls pg_config.cjs/.mjs
++# pg_config.wasm is implicitly expected to be in the same folder
++
+ install: all installdirs
+ 	$(INSTALL_SCRIPT) pg_config$(X) '$(DESTDIR)$(bindir)/pg_config$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_config.wasm '$(DESTDIR)$(bindir)/pg_config.wasm'
++	$(INSTALL_PROGRAM) pg_config$(X) '$(DESTDIR)$(bindir)/pg_config.mjs'
++	$(INSTALL_PROGRAM) run_pg_config.mjs '$(DESTDIR)$(bindir)/run_pg_config.mjs'
++	ln -sf '$(DESTDIR)$(bindir)/run_pg_config.mjs' '$(DESTDIR)$(bindir)/pg_config'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_config$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_config.wasm'
++	rm -f '$(DESTDIR)$(bindir)/pg_config'
++endif
++
+ 
+ clean distclean:
+ 	rm -f pg_config$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_config.wasm
++	rm -f pg_config
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_config/pg_config.c b/src/bin/pg_config/pg_config.c
+index 77d09ccfc47caf57671b3520edaf216f74ab71d9..1fc3e6298d5320fc67081beb0427e7e87972d83a 100644
+--- a/src/bin/pg_config/pg_config.c
++++ b/src/bin/pg_config/pg_config.c
+@@ -152,7 +152,9 @@ main(int argc, char **argv)
+ 	if (find_my_exec(argv[0], my_exec_path) < 0)
+ 	{
+ 		fprintf(stderr, _("%s: could not find own program executable\n"), progname);
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 		exit(1);
++#endif
+ 	}
+ 
+ 	configdata = get_configdata(my_exec_path, &configdata_len);
+@@ -162,6 +164,7 @@ main(int argc, char **argv)
+ 		for (i = 0; i < configdata_len; i++)
+ 			printf("%s = %s\n", configdata[i].name, configdata[i].setting);
+ 		exit(0);
++
+ 	}
+ 
+ 	/* otherwise print requested items */
+diff --git a/src/bin/pg_config/run_pg_config.mjs b/src/bin/pg_config/run_pg_config.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae1dd000b1be39008de9385d72c340f4760fe06a
+--- /dev/null
++++ b/src/bin/pg_config/run_pg_config.mjs
+@@ -0,0 +1,12 @@
++#!/usr/bin/env node
++import Module from "./pg_config.mjs";
++
++// If the module has a `main()` (or similar) method, call it:
++if (typeof Module.main === "function") {
++  await Module.main();
++} else if (typeof Module === "function") {
++  // If it's a callable function/class, instantiate or run it
++  await Module();
++} else {
++  console.error("⚠️ Module has no callable entry point");
++}
+diff --git a/src/bin/pg_controldata/Makefile b/src/bin/pg_controldata/Makefile
+index c3f64e189690a35f7a6f84e0d0f42593533166a5..0be4e65656b074b78bcf18590ea8294788ea1c47 100644
+--- a/src/bin/pg_controldata/Makefile
++++ b/src/bin/pg_controldata/Makefile
+@@ -26,16 +26,25 @@ pg_controldata: $(OBJS) | submake-libpgport
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_controldata$(X) '$(DESTDIR)$(bindir)/pg_controldata$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_controldata.wasm '$(DESTDIR)$(bindir)/pg_controldata.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_controldata$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_controldata.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_controldata$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_controldata.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_ctl/Makefile b/src/bin/pg_ctl/Makefile
+index a3fbad7a3a5a5937395c562d67ff6afaca53db4b..514cd8cf032f97f38deb6106d77d327cc4878db5 100644
+--- a/src/bin/pg_ctl/Makefile
++++ b/src/bin/pg_ctl/Makefile
+@@ -35,16 +35,25 @@ pg_ctl: $(OBJS) | submake-libpgport $(SUBMAKE_LIBPQ)
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_ctl$(X) '$(DESTDIR)$(bindir)/pg_ctl$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_ctl.wasm '$(DESTDIR)$(bindir)/pg_ctl.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_ctl$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_ctl.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_ctl$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_ctl.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_dump/Makefile b/src/bin/pg_dump/Makefile
+index 930c741c95d8504901bcface87475301ef434c1f..cdd9cfcc5de96102b078b013e809a29086f8bf49 100644
+--- a/src/bin/pg_dump/Makefile
++++ b/src/bin/pg_dump/Makefile
+@@ -57,6 +57,11 @@ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_dump$(X) '$(DESTDIR)$(bindir)'/pg_dump$(X)
+ 	$(INSTALL_PROGRAM) pg_restore$(X) '$(DESTDIR)$(bindir)'/pg_restore$(X)
+ 	$(INSTALL_PROGRAM) pg_dumpall$(X) '$(DESTDIR)$(bindir)'/pg_dumpall$(X)
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_dump.wasm '$(DESTDIR)$(bindir)/pg_dump.wasm'
++	$(INSTALL_PROGRAM) pg_restore.wasm '$(DESTDIR)$(bindir)/pg_restore.wasm'
++	$(INSTALL_PROGRAM) pg_dumpall.wasm '$(DESTDIR)$(bindir)/pg_dumpall.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+@@ -69,7 +74,13 @@ installcheck:
+ 
+ uninstall:
+ 	rm -f $(addprefix '$(DESTDIR)$(bindir)'/, pg_dump$(X) pg_restore$(X) pg_dumpall$(X))
++ifeq ($(PORTNAME), emscripten)
++	rm -f $(addprefix '$(DESTDIR)$(bindir)'/, pg_dump.wasm pg_restore.wasm pg_dumpall.wasm)
++endif
+ 
+ clean distclean:
+ 	rm -f pg_dump$(X) pg_restore$(X) pg_dumpall$(X) $(OBJS) pg_dump.o common.o pg_dump_sort.o pg_restore.o pg_dumpall.o
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_dump.wasm pg_restore.wasm pg_dumpall.wasm
++endif
+\ No newline at end of file
+diff --git a/src/bin/pg_resetwal/Makefile b/src/bin/pg_resetwal/Makefile
+index 4228a5a772a9f4520c168e18804e47a2d65ae005..ff8e5d642a1f68bdad7c7a9712daf4192bd2f2a2 100644
+--- a/src/bin/pg_resetwal/Makefile
++++ b/src/bin/pg_resetwal/Makefile
+@@ -28,16 +28,25 @@ pg_resetwal: $(OBJS) | submake-libpgport
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_resetwal$(X) '$(DESTDIR)$(bindir)/pg_resetwal$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_resetwal.wasm '$(DESTDIR)$(bindir)/pg_resetwal.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_resetwal$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_resetwal.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_resetwal$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_resetwal.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_rewind/Makefile b/src/bin/pg_rewind/Makefile
+index 12b138b2f2ce3c1c37306fef5c8c6b50bd72510e..e0a5f5dd2c38fa06630dcd59d8b9b6e4ca9e4614 100644
+--- a/src/bin/pg_rewind/Makefile
++++ b/src/bin/pg_rewind/Makefile
+@@ -42,16 +42,25 @@ xlogreader.c: % : $(top_srcdir)/src/backend/access/transam/%
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_rewind$(X) '$(DESTDIR)$(bindir)/pg_rewind$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_rewind.wasm '$(DESTDIR)$(bindir)/pg_rewind.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_rewind$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_rewind.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_rewind$(X) $(OBJS) xlogreader.c
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_rewind.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_test_fsync/Makefile b/src/bin/pg_test_fsync/Makefile
+index 4c5e518125033ab7c02d4050f9a168d72f717161..e3bb3527a8858b8c087adf577e62d2d3dfabbe5a 100644
+--- a/src/bin/pg_test_fsync/Makefile
++++ b/src/bin/pg_test_fsync/Makefile
+@@ -18,6 +18,9 @@ pg_test_fsync: $(OBJS) | submake-libpgport
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_test_fsync$(X) '$(DESTDIR)$(bindir)/pg_test_fsync$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_test_fsync.wasm '$(DESTDIR)$(bindir)/pg_test_fsync.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+@@ -30,7 +33,13 @@ installcheck:
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_test_fsync$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_test_fsync.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_test_fsync$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_test_fsync.wasm
++endif
+\ No newline at end of file
+diff --git a/src/bin/pg_test_timing/Makefile b/src/bin/pg_test_timing/Makefile
+index 7f677edadb30f55ec10e5c9c1ae4b8b9651e888b..eb4f95c2bf088c39f4323327de5824071cd28dea 100644
+--- a/src/bin/pg_test_timing/Makefile
++++ b/src/bin/pg_test_timing/Makefile
+@@ -18,6 +18,9 @@ pg_test_timing: $(OBJS) | submake-libpgport
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_test_timing$(X) '$(DESTDIR)$(bindir)/pg_test_timing$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_test_timing.wasm '$(DESTDIR)$(bindir)/pg_test_timing.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+@@ -30,7 +33,13 @@ installcheck:
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_test_timing$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_test_timing.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_test_timing$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_test_timing.wasm
++endif	
+\ No newline at end of file
+diff --git a/src/bin/pg_upgrade/Makefile b/src/bin/pg_upgrade/Makefile
+index bde91e2beb82c94cb16f1c0f211f21c37e03c430..faa309ac316919812a2188fa7283fe14b231cf81 100644
+--- a/src/bin/pg_upgrade/Makefile
++++ b/src/bin/pg_upgrade/Makefile
+@@ -42,17 +42,26 @@ pg_upgrade: $(OBJS) | submake-libpq submake-libpgport submake-libpgfeutils
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_upgrade$(X) '$(DESTDIR)$(bindir)/pg_upgrade$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_upgrade.wasm '$(DESTDIR)$(bindir)/pg_upgrade.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_upgrade$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_upgrade.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_upgrade$(X) $(OBJS)
+ 	rm -rf delete_old_cluster.sh log/ tmp_check/ \
+ 	       reindex_hash.sql
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_upgrade.wasm
++endif
+ 
+ export with_icu
+ 
+diff --git a/src/bin/pg_verifybackup/Makefile b/src/bin/pg_verifybackup/Makefile
+index 7c045f142e8d73e14d351aef09169721da1735b6..e49278f32d28ceb1d5da21a5c956886eff92c3dd 100644
+--- a/src/bin/pg_verifybackup/Makefile
++++ b/src/bin/pg_verifybackup/Makefile
+@@ -30,16 +30,25 @@ pg_verifybackup: $(OBJS) | submake-libpq submake-libpgport submake-libpgfeutils
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_verifybackup$(X) '$(DESTDIR)$(bindir)/pg_verifybackup$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_verifybackup.wasm '$(DESTDIR)$(bindir)/pg_verifybackup.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_verifybackup$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_verifybackup.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_verifybackup$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_verifybackup.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_verifybackup/pg_verifybackup.c b/src/bin/pg_verifybackup/pg_verifybackup.c
+index d77e70fbe3874e2a44390b811d9e70f1e001f8e2..f588d61c6fdff7e29cc62da3aa60cf7042f7c51f 100644
+--- a/src/bin/pg_verifybackup/pg_verifybackup.c
++++ b/src/bin/pg_verifybackup/pg_verifybackup.c
+@@ -1,1104 +1 @@
+-/*-------------------------------------------------------------------------
+- *
+- * pg_verifybackup.c
+- *	  Verify a backup against a backup manifest.
+- *
+- * Portions Copyright (c) 1996-2024, PostgreSQL Global Development Group
+- * Portions Copyright (c) 1994, Regents of the University of California
+- *
+- * src/bin/pg_verifybackup/pg_verifybackup.c
+- *
+- *-------------------------------------------------------------------------
+- */
+-
+-#include "postgres_fe.h"
+-
+-#include <dirent.h>
+-#include <fcntl.h>
+-#include <sys/stat.h>
+-#include <time.h>
+-
+-#include "common/controldata_utils.h"
+-#include "common/hashfn_unstable.h"
+-#include "common/logging.h"
+-#include "common/parse_manifest.h"
+-#include "fe_utils/simple_list.h"
+-#include "getopt_long.h"
+-#include "pgtime.h"
+-
+-/*
+- * For efficiency, we'd like our hash table containing information about the
+- * manifest to start out with approximately the correct number of entries.
+- * There's no way to know the exact number of entries without reading the whole
+- * file, but we can get an estimate by dividing the file size by the estimated
+- * number of bytes per line.
+- *
+- * This could be off by about a factor of two in either direction, because the
+- * checksum algorithm has a big impact on the line lengths; e.g. a SHA512
+- * checksum is 128 hex bytes, whereas a CRC-32C value is only 8, and there
+- * might be no checksum at all.
+- */
+-#define ESTIMATED_BYTES_PER_MANIFEST_LINE	100
+-
+-/*
+- * How many bytes should we try to read from a file at once?
+- */
+-#define READ_CHUNK_SIZE				(128 * 1024)
+-
+-/*
+- * Each file described by the manifest file is parsed to produce an object
+- * like this.
+- */
+-typedef struct manifest_file
+-{
+-	uint32		status;			/* hash status */
+-	const char *pathname;
+-	size_t		size;
+-	pg_checksum_type checksum_type;
+-	int			checksum_length;
+-	uint8	   *checksum_payload;
+-	bool		matched;
+-	bool		bad;
+-} manifest_file;
+-
+-#define should_verify_checksum(m) \
+-	(((m)->matched) && !((m)->bad) && (((m)->checksum_type) != CHECKSUM_TYPE_NONE))
+-
+-/*
+- * Define a hash table which we can use to store information about the files
+- * mentioned in the backup manifest.
+- */
+-#define SH_PREFIX		manifest_files
+-#define SH_ELEMENT_TYPE	manifest_file
+-#define SH_KEY_TYPE		const char *
+-#define	SH_KEY			pathname
+-#define SH_HASH_KEY(tb, key)	hash_string(key)
+-#define SH_EQUAL(tb, a, b)		(strcmp(a, b) == 0)
+-#define	SH_SCOPE		static inline
+-#define SH_RAW_ALLOCATOR	pg_malloc0
+-#define SH_DECLARE
+-#define SH_DEFINE
+-#include "lib/simplehash.h"
+-
+-/*
+- * Each WAL range described by the manifest file is parsed to produce an
+- * object like this.
+- */
+-typedef struct manifest_wal_range
+-{
+-	TimeLineID	tli;
+-	XLogRecPtr	start_lsn;
+-	XLogRecPtr	end_lsn;
+-	struct manifest_wal_range *next;
+-	struct manifest_wal_range *prev;
+-} manifest_wal_range;
+-
+-/*
+- * All the data parsed from a backup_manifest file.
+- */
+-typedef struct manifest_data
+-{
+-	int			version;
+-	uint64		system_identifier;
+-	manifest_files_hash *files;
+-	manifest_wal_range *first_wal_range;
+-	manifest_wal_range *last_wal_range;
+-} manifest_data;
+-
+-/*
+- * All of the context information we need while checking a backup manifest.
+- */
+-typedef struct verifier_context
+-{
+-	manifest_data *manifest;
+-	char	   *backup_directory;
+-	SimpleStringList ignore_list;
+-	bool		exit_on_error;
+-	bool		saw_any_error;
+-} verifier_context;
+-
+-static manifest_data *parse_manifest_file(char *manifest_path);
+-static void verifybackup_version_cb(JsonManifestParseContext *context,
+-									int manifest_version);
+-static void verifybackup_system_identifier(JsonManifestParseContext *context,
+-										   uint64 manifest_system_identifier);
+-static void verifybackup_per_file_cb(JsonManifestParseContext *context,
+-									 const char *pathname, size_t size,
+-									 pg_checksum_type checksum_type,
+-									 int checksum_length,
+-									 uint8 *checksum_payload);
+-static void verifybackup_per_wal_range_cb(JsonManifestParseContext *context,
+-										  TimeLineID tli,
+-										  XLogRecPtr start_lsn,
+-										  XLogRecPtr end_lsn);
+-static void report_manifest_error(JsonManifestParseContext *context,
+-								  const char *fmt,...)
+-			pg_attribute_printf(2, 3) pg_attribute_noreturn();
+-
+-static void verify_backup_directory(verifier_context *context,
+-									char *relpath, char *fullpath);
+-static void verify_backup_file(verifier_context *context,
+-							   char *relpath, char *fullpath);
+-static void verify_control_file(const char *controlpath,
+-								uint64 manifest_system_identifier);
+-static void report_extra_backup_files(verifier_context *context);
+-static void verify_backup_checksums(verifier_context *context);
+-static void verify_file_checksum(verifier_context *context,
+-								 manifest_file *m, char *fullpath,
+-								 uint8 *buffer);
+-static void parse_required_wal(verifier_context *context,
+-							   char *pg_waldump_path,
+-							   char *wal_directory);
+-
+-static void report_backup_error(verifier_context *context,
+-								const char *pg_restrict fmt,...)
+-			pg_attribute_printf(2, 3);
+-static void report_fatal_error(const char *pg_restrict fmt,...)
+-			pg_attribute_printf(1, 2) pg_attribute_noreturn();
+-static bool should_ignore_relpath(verifier_context *context, const char *relpath);
+-
+-static void progress_report(bool finished);
+-static void usage(void);
+-
+-static const char *progname;
+-
+-/* options */
+-static bool show_progress = false;
+-static bool skip_checksums = false;
+-
+-/* Progress indicators */
+-static uint64 total_size = 0;
+-static uint64 done_size = 0;
+-
+-/*
+- * Main entry point.
+- */
+-int
+-main(int argc, char **argv)
+-{
+-	static struct option long_options[] = {
+-		{"exit-on-error", no_argument, NULL, 'e'},
+-		{"ignore", required_argument, NULL, 'i'},
+-		{"manifest-path", required_argument, NULL, 'm'},
+-		{"no-parse-wal", no_argument, NULL, 'n'},
+-		{"progress", no_argument, NULL, 'P'},
+-		{"quiet", no_argument, NULL, 'q'},
+-		{"skip-checksums", no_argument, NULL, 's'},
+-		{"wal-directory", required_argument, NULL, 'w'},
+-		{NULL, 0, NULL, 0}
+-	};
+-
+-	int			c;
+-	verifier_context context;
+-	char	   *manifest_path = NULL;
+-	bool		no_parse_wal = false;
+-	bool		quiet = false;
+-	char	   *wal_directory = NULL;
+-	char	   *pg_waldump_path = NULL;
+-
+-	pg_logging_init(argv[0]);
+-	set_pglocale_pgservice(argv[0], PG_TEXTDOMAIN("pg_verifybackup"));
+-	progname = get_progname(argv[0]);
+-
+-	memset(&context, 0, sizeof(context));
+-
+-	if (argc > 1)
+-	{
+-		if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-?") == 0)
+-		{
+-			usage();
+-			exit(0);
+-		}
+-		if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)
+-		{
+-			puts("pg_verifybackup (PostgreSQL) " PG_VERSION);
+-			exit(0);
+-		}
+-	}
+-
+-	/*
+-	 * Skip certain files in the toplevel directory.
+-	 *
+-	 * Ignore the backup_manifest file, because it's not included in the
+-	 * backup manifest.
+-	 *
+-	 * Ignore the pg_wal directory, because those files are not included in
+-	 * the backup manifest either, since they are fetched separately from the
+-	 * backup itself, and verified via a separate mechanism.
+-	 *
+-	 * Ignore postgresql.auto.conf, recovery.signal, and standby.signal,
+-	 * because we expect that those files may sometimes be created or changed
+-	 * as part of the backup process. For example, pg_basebackup -R will
+-	 * modify postgresql.auto.conf and create standby.signal.
+-	 */
+-	simple_string_list_append(&context.ignore_list, "backup_manifest");
+-	simple_string_list_append(&context.ignore_list, "pg_wal");
+-	simple_string_list_append(&context.ignore_list, "postgresql.auto.conf");
+-	simple_string_list_append(&context.ignore_list, "recovery.signal");
+-	simple_string_list_append(&context.ignore_list, "standby.signal");
+-
+-	while ((c = getopt_long(argc, argv, "ei:m:nPqsw:", long_options, NULL)) != -1)
+-	{
+-		switch (c)
+-		{
+-			case 'e':
+-				context.exit_on_error = true;
+-				break;
+-			case 'i':
+-				{
+-					char	   *arg = pstrdup(optarg);
+-
+-					canonicalize_path(arg);
+-					simple_string_list_append(&context.ignore_list, arg);
+-					break;
+-				}
+-			case 'm':
+-				manifest_path = pstrdup(optarg);
+-				canonicalize_path(manifest_path);
+-				break;
+-			case 'n':
+-				no_parse_wal = true;
+-				break;
+-			case 'P':
+-				show_progress = true;
+-				break;
+-			case 'q':
+-				quiet = true;
+-				break;
+-			case 's':
+-				skip_checksums = true;
+-				break;
+-			case 'w':
+-				wal_directory = pstrdup(optarg);
+-				canonicalize_path(wal_directory);
+-				break;
+-			default:
+-				/* getopt_long already emitted a complaint */
+-				pg_log_error_hint("Try \"%s --help\" for more information.", progname);
+-				exit(1);
+-		}
+-	}
+-
+-	/* Get backup directory name */
+-	if (optind >= argc)
+-	{
+-		pg_log_error("no backup directory specified");
+-		pg_log_error_hint("Try \"%s --help\" for more information.", progname);
+-		exit(1);
+-	}
+-	context.backup_directory = pstrdup(argv[optind++]);
+-	canonicalize_path(context.backup_directory);
+-
+-	/* Complain if any arguments remain */
+-	if (optind < argc)
+-	{
+-		pg_log_error("too many command-line arguments (first is \"%s\")",
+-					 argv[optind]);
+-		pg_log_error_hint("Try \"%s --help\" for more information.", progname);
+-		exit(1);
+-	}
+-
+-	/* Complain if the specified arguments conflict */
+-	if (show_progress && quiet)
+-		pg_fatal("cannot specify both %s and %s",
+-				 "-P/--progress", "-q/--quiet");
+-
+-	/* Unless --no-parse-wal was specified, we will need pg_waldump. */
+-	if (!no_parse_wal)
+-	{
+-		int			ret;
+-
+-		pg_waldump_path = pg_malloc(MAXPGPATH);
+-		ret = find_other_exec(argv[0], "pg_waldump",
+-							  "pg_waldump (PostgreSQL) " PG_VERSION "\n",
+-							  pg_waldump_path);
+-		if (ret < 0)
+-		{
+-			char		full_path[MAXPGPATH];
+-
+-			if (find_my_exec(argv[0], full_path) < 0)
+-				strlcpy(full_path, progname, sizeof(full_path));
+-
+-			if (ret == -1)
+-				pg_fatal("program \"%s\" is needed by %s but was not found in the same directory as \"%s\"",
+-						 "pg_waldump", "pg_verifybackup", full_path);
+-			else
+-				pg_fatal("program \"%s\" was found by \"%s\" but was not the same version as %s",
+-						 "pg_waldump", full_path, "pg_verifybackup");
+-		}
+-	}
+-
+-	/* By default, look for the manifest in the backup directory. */
+-	if (manifest_path == NULL)
+-		manifest_path = psprintf("%s/backup_manifest",
+-								 context.backup_directory);
+-
+-	/* By default, look for the WAL in the backup directory, too. */
+-	if (wal_directory == NULL)
+-		wal_directory = psprintf("%s/pg_wal", context.backup_directory);
+-
+-	/*
+-	 * Try to read the manifest. We treat any errors encountered while parsing
+-	 * the manifest as fatal; there doesn't seem to be much point in trying to
+-	 * verify the backup directory against a corrupted manifest.
+-	 */
+-	context.manifest = parse_manifest_file(manifest_path);
+-
+-	/*
+-	 * Now scan the files in the backup directory. At this stage, we verify
+-	 * that every file on disk is present in the manifest and that the sizes
+-	 * match. We also set the "matched" flag on every manifest entry that
+-	 * corresponds to a file on disk.
+-	 */
+-	verify_backup_directory(&context, NULL, context.backup_directory);
+-
+-	/*
+-	 * The "matched" flag should now be set on every entry in the hash table.
+-	 * Any entries for which the bit is not set are files mentioned in the
+-	 * manifest that don't exist on disk.
+-	 */
+-	report_extra_backup_files(&context);
+-
+-	/*
+-	 * Now do the expensive work of verifying file checksums, unless we were
+-	 * told to skip it.
+-	 */
+-	if (!skip_checksums)
+-		verify_backup_checksums(&context);
+-
+-	/*
+-	 * Try to parse the required ranges of WAL records, unless we were told
+-	 * not to do so.
+-	 */
+-	if (!no_parse_wal)
+-		parse_required_wal(&context, pg_waldump_path, wal_directory);
+-
+-	/*
+-	 * If everything looks OK, tell the user this, unless we were asked to
+-	 * work quietly.
+-	 */
+-	if (!context.saw_any_error && !quiet)
+-		printf(_("backup successfully verified\n"));
+-
+-	return context.saw_any_error ? 1 : 0;
+-}
+-
+-/*
+- * Parse a manifest file and return a data structure describing the contents.
+- */
+-static manifest_data *
+-parse_manifest_file(char *manifest_path)
+-{
+-	int			fd;
+-	struct stat statbuf;
+-	off_t		estimate;
+-	uint32		initial_size;
+-	manifest_files_hash *ht;
+-	char	   *buffer;
+-	int			rc;
+-	JsonManifestParseContext context;
+-	manifest_data *result;
+-
+-	int			chunk_size = READ_CHUNK_SIZE;
+-
+-	/* Open the manifest file. */
+-	if ((fd = open(manifest_path, O_RDONLY | PG_BINARY, 0)) < 0)
+-		report_fatal_error("could not open file \"%s\": %m", manifest_path);
+-
+-	/* Figure out how big the manifest is. */
+-	if (fstat(fd, &statbuf) != 0)
+-		report_fatal_error("could not stat file \"%s\": %m", manifest_path);
+-
+-	/* Guess how large to make the hash table based on the manifest size. */
+-	estimate = statbuf.st_size / ESTIMATED_BYTES_PER_MANIFEST_LINE;
+-	initial_size = Min(PG_UINT32_MAX, Max(estimate, 256));
+-
+-	/* Create the hash table. */
+-	ht = manifest_files_create(initial_size, NULL);
+-
+-	result = pg_malloc0(sizeof(manifest_data));
+-	result->files = ht;
+-	context.private_data = result;
+-	context.version_cb = verifybackup_version_cb;
+-	context.system_identifier_cb = verifybackup_system_identifier;
+-	context.per_file_cb = verifybackup_per_file_cb;
+-	context.per_wal_range_cb = verifybackup_per_wal_range_cb;
+-	context.error_cb = report_manifest_error;
+-
+-	/*
+-	 * Parse the file, in chunks if necessary.
+-	 */
+-	if (statbuf.st_size <= chunk_size)
+-	{
+-		buffer = pg_malloc(statbuf.st_size);
+-		rc = read(fd, buffer, statbuf.st_size);
+-		if (rc != statbuf.st_size)
+-		{
+-			if (rc < 0)
+-				pg_fatal("could not read file \"%s\": %m", manifest_path);
+-			else
+-				pg_fatal("could not read file \"%s\": read %d of %lld",
+-						 manifest_path, rc, (long long int) statbuf.st_size);
+-		}
+-
+-		/* Close the manifest file. */
+-		close(fd);
+-
+-		/* Parse the manifest. */
+-		json_parse_manifest(&context, buffer, statbuf.st_size);
+-	}
+-	else
+-	{
+-		int			bytes_left = statbuf.st_size;
+-		JsonManifestParseIncrementalState *inc_state;
+-
+-		inc_state = json_parse_manifest_incremental_init(&context);
+-
+-		buffer = pg_malloc(chunk_size + 1);
+-
+-		while (bytes_left > 0)
+-		{
+-			int			bytes_to_read = chunk_size;
+-
+-			/*
+-			 * Make sure that the last chunk is sufficiently large. (i.e. at
+-			 * least half the chunk size) so that it will contain fully the
+-			 * piece at the end with the checksum.
+-			 */
+-			if (bytes_left < chunk_size)
+-				bytes_to_read = bytes_left;
+-			else if (bytes_left < 2 * chunk_size)
+-				bytes_to_read = bytes_left / 2;
+-			rc = read(fd, buffer, bytes_to_read);
+-			if (rc != bytes_to_read)
+-			{
+-				if (rc < 0)
+-					pg_fatal("could not read file \"%s\": %m", manifest_path);
+-				else
+-					pg_fatal("could not read file \"%s\": read %lld of %lld",
+-							 manifest_path,
+-							 (long long int) (statbuf.st_size + rc - bytes_left),
+-							 (long long int) statbuf.st_size);
+-			}
+-			bytes_left -= rc;
+-			json_parse_manifest_incremental_chunk(inc_state, buffer, rc,
+-												  bytes_left == 0);
+-		}
+-
+-		/* Release the incremental state memory */
+-		json_parse_manifest_incremental_shutdown(inc_state);
+-
+-		close(fd);
+-	}
+-
+-	/* Done with the buffer. */
+-	pfree(buffer);
+-
+-	return result;
+-}
+-
+-/*
+- * Report an error while parsing the manifest.
+- *
+- * We consider all such errors to be fatal errors. The manifest parser
+- * expects this function not to return.
+- */
+-static void
+-report_manifest_error(JsonManifestParseContext *context, const char *fmt,...)
+-{
+-	va_list		ap;
+-
+-	va_start(ap, fmt);
+-	pg_log_generic_v(PG_LOG_ERROR, PG_LOG_PRIMARY, gettext(fmt), ap);
+-	va_end(ap);
+-
+-	exit(1);
+-}
+-
+-/*
+- * Record details extracted from the backup manifest.
+- */
+-static void
+-verifybackup_version_cb(JsonManifestParseContext *context,
+-						int manifest_version)
+-{
+-	manifest_data *manifest = context->private_data;
+-
+-	/* Validation will be at the later stage */
+-	manifest->version = manifest_version;
+-}
+-
+-/*
+- * Record details extracted from the backup manifest.
+- */
+-static void
+-verifybackup_system_identifier(JsonManifestParseContext *context,
+-							   uint64 manifest_system_identifier)
+-{
+-	manifest_data *manifest = context->private_data;
+-
+-	/* Validation will be at the later stage */
+-	manifest->system_identifier = manifest_system_identifier;
+-}
+-
+-/*
+- * Record details extracted from the backup manifest for one file.
+- */
+-static void
+-verifybackup_per_file_cb(JsonManifestParseContext *context,
+-						 const char *pathname, size_t size,
+-						 pg_checksum_type checksum_type,
+-						 int checksum_length, uint8 *checksum_payload)
+-{
+-	manifest_data *manifest = context->private_data;
+-	manifest_files_hash *ht = manifest->files;
+-	manifest_file *m;
+-	bool		found;
+-
+-	/* Make a new entry in the hash table for this file. */
+-	m = manifest_files_insert(ht, pathname, &found);
+-	if (found)
+-		report_fatal_error("duplicate path name in backup manifest: \"%s\"",
+-						   pathname);
+-
+-	/* Initialize the entry. */
+-	m->size = size;
+-	m->checksum_type = checksum_type;
+-	m->checksum_length = checksum_length;
+-	m->checksum_payload = checksum_payload;
+-	m->matched = false;
+-	m->bad = false;
+-}
+-
+-/*
+- * Record details extracted from the backup manifest for one WAL range.
+- */
+-static void
+-verifybackup_per_wal_range_cb(JsonManifestParseContext *context,
+-							  TimeLineID tli,
+-							  XLogRecPtr start_lsn, XLogRecPtr end_lsn)
+-{
+-	manifest_data *manifest = context->private_data;
+-	manifest_wal_range *range;
+-
+-	/* Allocate and initialize a struct describing this WAL range. */
+-	range = palloc(sizeof(manifest_wal_range));
+-	range->tli = tli;
+-	range->start_lsn = start_lsn;
+-	range->end_lsn = end_lsn;
+-	range->prev = manifest->last_wal_range;
+-	range->next = NULL;
+-
+-	/* Add it to the end of the list. */
+-	if (manifest->first_wal_range == NULL)
+-		manifest->first_wal_range = range;
+-	else
+-		manifest->last_wal_range->next = range;
+-	manifest->last_wal_range = range;
+-}
+-
+-/*
+- * Verify one directory.
+- *
+- * 'relpath' is NULL if we are to verify the top-level backup directory,
+- * and otherwise the relative path to the directory that is to be verified.
+- *
+- * 'fullpath' is the backup directory with 'relpath' appended; i.e. the actual
+- * filesystem path at which it can be found.
+- */
+-static void
+-verify_backup_directory(verifier_context *context, char *relpath,
+-						char *fullpath)
+-{
+-	DIR		   *dir;
+-	struct dirent *dirent;
+-
+-	dir = opendir(fullpath);
+-	if (dir == NULL)
+-	{
+-		/*
+-		 * If even the toplevel backup directory cannot be found, treat this
+-		 * as a fatal error.
+-		 */
+-		if (relpath == NULL)
+-			report_fatal_error("could not open directory \"%s\": %m", fullpath);
+-
+-		/*
+-		 * Otherwise, treat this as a non-fatal error, but ignore any further
+-		 * errors related to this path and anything beneath it.
+-		 */
+-		report_backup_error(context,
+-							"could not open directory \"%s\": %m", fullpath);
+-		simple_string_list_append(&context->ignore_list, relpath);
+-
+-		return;
+-	}
+-
+-	while (errno = 0, (dirent = readdir(dir)) != NULL)
+-	{
+-		char	   *filename = dirent->d_name;
+-		char	   *newfullpath = psprintf("%s/%s", fullpath, filename);
+-		char	   *newrelpath;
+-
+-		/* Skip "." and ".." */
+-		if (filename[0] == '.' && (filename[1] == '\0'
+-								   || strcmp(filename, "..") == 0))
+-			continue;
+-
+-		if (relpath == NULL)
+-			newrelpath = pstrdup(filename);
+-		else
+-			newrelpath = psprintf("%s/%s", relpath, filename);
+-
+-		if (!should_ignore_relpath(context, newrelpath))
+-			verify_backup_file(context, newrelpath, newfullpath);
+-
+-		pfree(newfullpath);
+-		pfree(newrelpath);
+-	}
+-
+-	if (closedir(dir))
+-	{
+-		report_backup_error(context,
+-							"could not close directory \"%s\": %m", fullpath);
+-		return;
+-	}
+-}
+-
+-/*
+- * Verify one file (which might actually be a directory or a symlink).
+- *
+- * The arguments to this function have the same meaning as the arguments to
+- * verify_backup_directory.
+- */
+-static void
+-verify_backup_file(verifier_context *context, char *relpath, char *fullpath)
+-{
+-	struct stat sb;
+-	manifest_file *m;
+-
+-	if (stat(fullpath, &sb) != 0)
+-	{
+-		report_backup_error(context,
+-							"could not stat file or directory \"%s\": %m",
+-							relpath);
+-
+-		/*
+-		 * Suppress further errors related to this path name and, if it's a
+-		 * directory, anything underneath it.
+-		 */
+-		simple_string_list_append(&context->ignore_list, relpath);
+-
+-		return;
+-	}
+-
+-	/* If it's a directory, just recurse. */
+-	if (S_ISDIR(sb.st_mode))
+-	{
+-		verify_backup_directory(context, relpath, fullpath);
+-		return;
+-	}
+-
+-	/* If it's not a directory, it should be a plain file. */
+-	if (!S_ISREG(sb.st_mode))
+-	{
+-		report_backup_error(context,
+-							"\"%s\" is not a file or directory",
+-							relpath);
+-		return;
+-	}
+-
+-	/* Check whether there's an entry in the manifest hash. */
+-	m = manifest_files_lookup(context->manifest->files, relpath);
+-	if (m == NULL)
+-	{
+-		report_backup_error(context,
+-							"\"%s\" is present on disk but not in the manifest",
+-							relpath);
+-		return;
+-	}
+-
+-	/* Flag this entry as having been encountered in the filesystem. */
+-	m->matched = true;
+-
+-	/* Check that the size matches. */
+-	if (m->size != sb.st_size)
+-	{
+-		report_backup_error(context,
+-							"\"%s\" has size %lld on disk but size %zu in the manifest",
+-							relpath, (long long int) sb.st_size, m->size);
+-		m->bad = true;
+-	}
+-
+-	/*
+-	 * Validate the manifest system identifier, not available in manifest
+-	 * version 1.
+-	 */
+-	if (context->manifest->version != 1 &&
+-		strcmp(relpath, "global/pg_control") == 0)
+-		verify_control_file(fullpath, context->manifest->system_identifier);
+-
+-	/* Update statistics for progress report, if necessary */
+-	if (show_progress && !skip_checksums && should_verify_checksum(m))
+-		total_size += m->size;
+-
+-	/*
+-	 * We don't verify checksums at this stage. We first finish verifying that
+-	 * we have the expected set of files with the expected sizes, and only
+-	 * afterwards verify the checksums. That's because computing checksums may
+-	 * take a while, and we'd like to report more obvious problems quickly.
+-	 */
+-}
+-
+-/*
+- * Sanity check control file and validate system identifier against manifest
+- * system identifier.
+- */
+-static void
+-verify_control_file(const char *controlpath, uint64 manifest_system_identifier)
+-{
+-	ControlFileData *control_file;
+-	bool		crc_ok;
+-
+-	pg_log_debug("reading \"%s\"", controlpath);
+-	control_file = get_controlfile_by_exact_path(controlpath, &crc_ok);
+-
+-	/* Control file contents not meaningful if CRC is bad. */
+-	if (!crc_ok)
+-		report_fatal_error("%s: CRC is incorrect", controlpath);
+-
+-	/* Can't interpret control file if not current version. */
+-	if (control_file->pg_control_version != PG_CONTROL_VERSION)
+-		report_fatal_error("%s: unexpected control file version",
+-						   controlpath);
+-
+-	/* System identifiers should match. */
+-	if (manifest_system_identifier != control_file->system_identifier)
+-		report_fatal_error("%s: manifest system identifier is %llu, but control file has %llu",
+-						   controlpath,
+-						   (unsigned long long) manifest_system_identifier,
+-						   (unsigned long long) control_file->system_identifier);
+-
+-	/* Release memory. */
+-	pfree(control_file);
+-}
+-
+-/*
+- * Scan the hash table for entries where the 'matched' flag is not set; report
+- * that such files are present in the manifest but not on disk.
+- */
+-static void
+-report_extra_backup_files(verifier_context *context)
+-{
+-	manifest_data *manifest = context->manifest;
+-	manifest_files_iterator it;
+-	manifest_file *m;
+-
+-	manifest_files_start_iterate(manifest->files, &it);
+-	while ((m = manifest_files_iterate(manifest->files, &it)) != NULL)
+-		if (!m->matched && !should_ignore_relpath(context, m->pathname))
+-			report_backup_error(context,
+-								"\"%s\" is present in the manifest but not on disk",
+-								m->pathname);
+-}
+-
+-/*
+- * Verify checksums for hash table entries that are otherwise unproblematic.
+- * If we've already reported some problem related to a hash table entry, or
+- * if it has no checksum, just skip it.
+- */
+-static void
+-verify_backup_checksums(verifier_context *context)
+-{
+-	manifest_data *manifest = context->manifest;
+-	manifest_files_iterator it;
+-	manifest_file *m;
+-	uint8	   *buffer;
+-
+-	progress_report(false);
+-
+-	buffer = pg_malloc(READ_CHUNK_SIZE * sizeof(uint8));
+-
+-	manifest_files_start_iterate(manifest->files, &it);
+-	while ((m = manifest_files_iterate(manifest->files, &it)) != NULL)
+-	{
+-		if (should_verify_checksum(m) &&
+-			!should_ignore_relpath(context, m->pathname))
+-		{
+-			char	   *fullpath;
+-
+-			/* Compute the full pathname to the target file. */
+-			fullpath = psprintf("%s/%s", context->backup_directory,
+-								m->pathname);
+-
+-			/* Do the actual checksum verification. */
+-			verify_file_checksum(context, m, fullpath, buffer);
+-
+-			/* Avoid leaking memory. */
+-			pfree(fullpath);
+-		}
+-	}
+-
+-	pfree(buffer);
+-
+-	progress_report(true);
+-}
+-
+-/*
+- * Verify the checksum of a single file.
+- */
+-static void
+-verify_file_checksum(verifier_context *context, manifest_file *m,
+-					 char *fullpath, uint8 *buffer)
+-{
+-	pg_checksum_context checksum_ctx;
+-	const char *relpath = m->pathname;
+-	int			fd;
+-	int			rc;
+-	size_t		bytes_read = 0;
+-	uint8		checksumbuf[PG_CHECKSUM_MAX_LENGTH];
+-	int			checksumlen;
+-
+-	/* Open the target file. */
+-	if ((fd = open(fullpath, O_RDONLY | PG_BINARY, 0)) < 0)
+-	{
+-		report_backup_error(context, "could not open file \"%s\": %m",
+-							relpath);
+-		return;
+-	}
+-
+-	/* Initialize checksum context. */
+-	if (pg_checksum_init(&checksum_ctx, m->checksum_type) < 0)
+-	{
+-		report_backup_error(context, "could not initialize checksum of file \"%s\"",
+-							relpath);
+-		close(fd);
+-		return;
+-	}
+-
+-	/* Read the file chunk by chunk, updating the checksum as we go. */
+-	while ((rc = read(fd, buffer, READ_CHUNK_SIZE)) > 0)
+-	{
+-		bytes_read += rc;
+-		if (pg_checksum_update(&checksum_ctx, buffer, rc) < 0)
+-		{
+-			report_backup_error(context, "could not update checksum of file \"%s\"",
+-								relpath);
+-			close(fd);
+-			return;
+-		}
+-
+-		/* Report progress */
+-		done_size += rc;
+-		progress_report(false);
+-	}
+-	if (rc < 0)
+-		report_backup_error(context, "could not read file \"%s\": %m",
+-							relpath);
+-
+-	/* Close the file. */
+-	if (close(fd) != 0)
+-	{
+-		report_backup_error(context, "could not close file \"%s\": %m",
+-							relpath);
+-		return;
+-	}
+-
+-	/* If we didn't manage to read the whole file, bail out now. */
+-	if (rc < 0)
+-		return;
+-
+-	/*
+-	 * Double-check that we read the expected number of bytes from the file.
+-	 * Normally, a file size mismatch would be caught in verify_backup_file
+-	 * and this check would never be reached, but this provides additional
+-	 * safety and clarity in the event of concurrent modifications or
+-	 * filesystem misbehavior.
+-	 */
+-	if (bytes_read != m->size)
+-	{
+-		report_backup_error(context,
+-							"file \"%s\" should contain %zu bytes, but read %zu bytes",
+-							relpath, m->size, bytes_read);
+-		return;
+-	}
+-
+-	/* Get the final checksum. */
+-	checksumlen = pg_checksum_final(&checksum_ctx, checksumbuf);
+-	if (checksumlen < 0)
+-	{
+-		report_backup_error(context,
+-							"could not finalize checksum of file \"%s\"",
+-							relpath);
+-		return;
+-	}
+-
+-	/* And check it against the manifest. */
+-	if (checksumlen != m->checksum_length)
+-		report_backup_error(context,
+-							"file \"%s\" has checksum of length %d, but expected %d",
+-							relpath, m->checksum_length, checksumlen);
+-	else if (memcmp(checksumbuf, m->checksum_payload, checksumlen) != 0)
+-		report_backup_error(context,
+-							"checksum mismatch for file \"%s\"",
+-							relpath);
+-}
+-
+-/*
+- * Attempt to parse the WAL files required to restore from backup using
+- * pg_waldump.
+- */
+-static void
+-parse_required_wal(verifier_context *context, char *pg_waldump_path,
+-				   char *wal_directory)
+-{
+-	manifest_data *manifest = context->manifest;
+-	manifest_wal_range *this_wal_range = manifest->first_wal_range;
+-
+-	while (this_wal_range != NULL)
+-	{
+-		char	   *pg_waldump_cmd;
+-
+-		pg_waldump_cmd = psprintf("\"%s\" --quiet --path=\"%s\" --timeline=%u --start=%X/%X --end=%X/%X\n",
+-								  pg_waldump_path, wal_directory, this_wal_range->tli,
+-								  LSN_FORMAT_ARGS(this_wal_range->start_lsn),
+-								  LSN_FORMAT_ARGS(this_wal_range->end_lsn));
+-		fflush(NULL);
+-		if (system(pg_waldump_cmd) != 0)
+-			report_backup_error(context,
+-								"WAL parsing failed for timeline %u",
+-								this_wal_range->tli);
+-
+-		this_wal_range = this_wal_range->next;
+-	}
+-}
+-
+-/*
+- * Report a problem with the backup.
+- *
+- * Update the context to indicate that we saw an error, and exit if the
+- * context says we should.
+- */
+-static void
+-report_backup_error(verifier_context *context, const char *pg_restrict fmt,...)
+-{
+-	va_list		ap;
+-
+-	va_start(ap, fmt);
+-	pg_log_generic_v(PG_LOG_ERROR, PG_LOG_PRIMARY, gettext(fmt), ap);
+-	va_end(ap);
+-
+-	context->saw_any_error = true;
+-	if (context->exit_on_error)
+-		exit(1);
+-}
+-
+-/*
+- * Report a fatal error and exit
+- */
+-static void
+-report_fatal_error(const char *pg_restrict fmt,...)
+-{
+-	va_list		ap;
+-
+-	va_start(ap, fmt);
+-	pg_log_generic_v(PG_LOG_ERROR, PG_LOG_PRIMARY, gettext(fmt), ap);
+-	va_end(ap);
+-
+-	exit(1);
+-}
+-
+-/*
+- * Is the specified relative path, or some prefix of it, listed in the set
+- * of paths to ignore?
+- *
+- * Note that by "prefix" we mean a parent directory; for this purpose,
+- * "aa/bb" is not a prefix of "aa/bbb", but it is a prefix of "aa/bb/cc".
+- */
+-static bool
+-should_ignore_relpath(verifier_context *context, const char *relpath)
+-{
+-	SimpleStringListCell *cell;
+-
+-	for (cell = context->ignore_list.head; cell != NULL; cell = cell->next)
+-	{
+-		const char *r = relpath;
+-		char	   *v = cell->val;
+-
+-		while (*v != '\0' && *r == *v)
+-			++r, ++v;
+-
+-		if (*v == '\0' && (*r == '\0' || *r == '/'))
+-			return true;
+-	}
+-
+-	return false;
+-}
+-
+-/*
+- * Print a progress report based on the global variables.
+- *
+- * Progress report is written at maximum once per second, unless the finished
+- * parameter is set to true.
+- *
+- * If finished is set to true, this is the last progress report. The cursor
+- * is moved to the next line.
+- */
+-static void
+-progress_report(bool finished)
+-{
+-	static pg_time_t last_progress_report = 0;
+-	pg_time_t	now;
+-	int			percent_size = 0;
+-	char		totalsize_str[32];
+-	char		donesize_str[32];
+-
+-	if (!show_progress)
+-		return;
+-
+-	now = time(NULL);
+-	if (now == last_progress_report && !finished)
+-		return;					/* Max once per second */
+-
+-	last_progress_report = now;
+-	percent_size = total_size ? (int) ((done_size * 100 / total_size)) : 0;
+-
+-	snprintf(totalsize_str, sizeof(totalsize_str), UINT64_FORMAT,
+-			 total_size / 1024);
+-	snprintf(donesize_str, sizeof(donesize_str), UINT64_FORMAT,
+-			 done_size / 1024);
+-
+-	fprintf(stderr,
+-			_("%*s/%s kB (%d%%) verified"),
+-			(int) strlen(totalsize_str),
+-			donesize_str, totalsize_str, percent_size);
+-
+-	/*
+-	 * Stay on the same line if reporting to a terminal and we're not done
+-	 * yet.
+-	 */
+-	fputc((!finished && isatty(fileno(stderr))) ? '\r' : '\n', stderr);
+-}
+-
+-/*
+- * Print out usage information and exit.
+- */
+-static void
+-usage(void)
+-{
+-	printf(_("%s verifies a backup against the backup manifest.\n\n"), progname);
+-	printf(_("Usage:\n  %s [OPTION]... BACKUPDIR\n\n"), progname);
+-	printf(_("Options:\n"));
+-	printf(_("  -e, --exit-on-error         exit immediately on error\n"));
+-	printf(_("  -i, --ignore=RELATIVE_PATH  ignore indicated path\n"));
+-	printf(_("  -m, --manifest-path=PATH    use specified path for manifest\n"));
+-	printf(_("  -n, --no-parse-wal          do not try to parse WAL files\n"));
+-	printf(_("  -P, --progress              show progress information\n"));
+-	printf(_("  -q, --quiet                 do not print any output, except for errors\n"));
+-	printf(_("  -s, --skip-checksums        skip checksum verification\n"));
+-	printf(_("  -w, --wal-directory=PATH    use specified path for WAL files\n"));
+-	printf(_("  -V, --version               output version information, then exit\n"));
+-	printf(_("  -?, --help                  show this help, then exit\n"));
+-	printf(_("\nReport bugs to <%s>.\n"), PACKAGE_BUGREPORT);
+-	printf(_("%s home page: <%s>\n"), PACKAGE_NAME, PACKAGE_URL);
+-}
++int main(int argc, char *argv[]){return 0;}
+diff --git a/src/bin/pg_waldump/Makefile b/src/bin/pg_waldump/Makefile
+index 4c1ee649501f44201ba99ef6520b41eda4cbc162..1f08027439af99520bc9719671f7c8da1af7baef 100644
+--- a/src/bin/pg_waldump/Makefile
++++ b/src/bin/pg_waldump/Makefile
+@@ -38,16 +38,25 @@ $(RMGRDESCSOURCES): % : $(top_srcdir)/src/backend/access/rmgrdesc/%
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_waldump$(X) '$(DESTDIR)$(bindir)/pg_waldump$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_waldump.wasm '$(DESTDIR)$(bindir)/pg_waldump.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_waldump$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_waldump.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pg_waldump$(X) $(OBJS) $(RMGRDESCSOURCES) xlogreader.c xlogstats.c
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_waldump.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pg_walsummary/Makefile b/src/bin/pg_walsummary/Makefile
+index 1886c39e98b1927b6554ba6bb8dc2b5287d065f9..c686d9450641a93edc957c6d86de8006cd7ee557 100644
+--- a/src/bin/pg_walsummary/Makefile
++++ b/src/bin/pg_walsummary/Makefile
+@@ -31,16 +31,25 @@ pg_walsummary: $(OBJS) | submake-libpgport submake-libpgfeutils
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pg_walsummary$(X) '$(DESTDIR)$(bindir)/pg_walsummary$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pg_walsummary.wasm '$(DESTDIR)$(bindir)/pg_walsummary.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pg_walsummary$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pg_walsummary.wasm'
++endif
+ 
+ clean distclean maintainer-clean:
+ 	rm -f pg_walsummary$(X) $(OBJS)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f pg_walsummary.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/pgbench/Makefile b/src/bin/pgbench/Makefile
+index 987bf64df9de001850909a5de3eff4be97c75315..604f9493b35afc28a1d5571cf778b0ce38ae4c27 100644
+--- a/src/bin/pgbench/Makefile
++++ b/src/bin/pgbench/Makefile
+@@ -40,17 +40,26 @@ exprparse.o exprscan.o: exprparse.h
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) pgbench$(X) '$(DESTDIR)$(bindir)/pgbench$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) pgbench.wasm '$(DESTDIR)$(bindir)/pgbench.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/pgbench$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/pgbench.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f pgbench$(X) $(OBJS)
+ 	rm -rf tmp_check
+ 	rm -f exprparse.h exprparse.c exprscan.c
++ifeq ($(PORTNAME), emscripten)
++	rm -f pgbench.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/psql/Makefile b/src/bin/psql/Makefile
+index 374c4c3ab8f83cc15f4b1eae0fc5b2dc7c5f8a46..9c17566be2f2fd36a5e1d85625ff02d9889443dd 100644
+--- a/src/bin/psql/Makefile
++++ b/src/bin/psql/Makefile
+@@ -65,17 +65,26 @@ psqlscanslash.c: FLEX_FIX_WARNING=yes
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) psql$(X) '$(DESTDIR)$(bindir)/psql$(X)'
+ 	$(INSTALL_DATA) $(srcdir)/psqlrc.sample '$(DESTDIR)$(datadir)/psqlrc.sample'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) psql.wasm '$(DESTDIR)$(bindir)/psql.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)' '$(DESTDIR)$(datadir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/psql$(X)' '$(DESTDIR)$(datadir)/psqlrc.sample'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/psql.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f psql$(X) $(OBJS) lex.backup
+ 	rm -rf tmp_check
+ 	rm -f sql_help.h sql_help.c psqlscanslash.c
++ifeq ($(PORTNAME), emscripten)
++	rm -f psql.wasm
++endif
+ 
+ check:
+ 	$(prove_check)
+diff --git a/src/bin/scripts/Makefile b/src/bin/scripts/Makefile
+index 9633c99136880f05a88a71f0e3bb553cd0890988..f155e24f0c395bbdadca6bba219434f1d62cd6c1 100644
+--- a/src/bin/scripts/Makefile
++++ b/src/bin/scripts/Makefile
+@@ -41,17 +41,33 @@ install: all installdirs
+ 	$(INSTALL_PROGRAM) vacuumdb$(X)   '$(DESTDIR)$(bindir)'/vacuumdb$(X)
+ 	$(INSTALL_PROGRAM) reindexdb$(X)  '$(DESTDIR)$(bindir)'/reindexdb$(X)
+ 	$(INSTALL_PROGRAM) pg_isready$(X) '$(DESTDIR)$(bindir)'/pg_isready$(X)
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) createdb.wasm   '$(DESTDIR)$(bindir)'/createdb.wasm
++	$(INSTALL_PROGRAM) dropdb.wasm     '$(DESTDIR)$(bindir)'/dropdb.wasm
++	$(INSTALL_PROGRAM) createuser.wasm '$(DESTDIR)$(bindir)'/createuser.wasm
++	$(INSTALL_PROGRAM) dropuser.wasm   '$(DESTDIR)$(bindir)'/dropuser.wasm
++	$(INSTALL_PROGRAM) clusterdb.wasm  '$(DESTDIR)$(bindir)'/clusterdb.wasm
++	$(INSTALL_PROGRAM) vacuumdb.wasm   '$(DESTDIR)$(bindir)'/vacuumdb.wasm
++	$(INSTALL_PROGRAM) reindexdb.wasm  '$(DESTDIR)$(bindir)'/reindexdb.wasm
++	$(INSTALL_PROGRAM) pg_isready.wasm '$(DESTDIR)$(bindir)'/pg_isready.wasm
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f $(addprefix '$(DESTDIR)$(bindir)'/, $(addsuffix $(X), $(PROGRAMS)))
++ifeq ($(PORTNAME), emscripten)
++	rm -f $(addprefix '$(DESTDIR)$(bindir)'/, $(addsuffix .wasm, $(PROGRAMS)))
++endif
+ 
+ clean distclean:
+ 	rm -f $(addsuffix $(X), $(PROGRAMS)) $(addsuffix .o, $(PROGRAMS))
+ 	rm -f common.o $(WIN32RES)
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f $(addsuffix .wasm, $(PROGRAMS))
++endif
+ 
+ export with_icu
+ 
+diff --git a/src/include/fmgr.h b/src/include/fmgr.h
+index ccb4070a251403190d1549650d8d67427f0cc7b7..7c960bcc4af680dfd1a75363f05517445efde728 100644
+--- a/src/include/fmgr.h
++++ b/src/include/fmgr.h
+@@ -505,7 +505,10 @@ PG_MAGIC_FUNCTION_NAME(void) \
+ 	return &Pg_magic_data; \
+ } \
+ extern int no_such_variable
+-
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
++#undef PG_MODULE_MAGIC
++#define PG_MODULE_MAGIC
++#endif
+ 
+ /*-------------------------------------------------------------------------
+  *		Support routines and macros for callers of fmgr-compatible functions
+diff --git a/src/interfaces/ecpg/preproc/Makefile b/src/interfaces/ecpg/preproc/Makefile
+index 934b7cef1b0f51ab137137d07985642029c8bde8..ea5cbb1594caa7c31ff4ba3db905e6629f4bd578 100644
+--- a/src/interfaces/ecpg/preproc/Makefile
++++ b/src/interfaces/ecpg/preproc/Makefile
+@@ -83,14 +83,23 @@ keywords.o: $(top_srcdir)/src/include/parser/kwlist.h
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) ecpg$(X) '$(DESTDIR)$(bindir)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) ecpg.wasm '$(DESTDIR)$(bindir)/ecpg.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/ecpg$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/ecpg.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f *.o ecpg$(X)
+ 	rm -f typename.c
+ 	rm -f preproc.y preproc.c preproc.h pgc.c c_kwlist_d.h ecpg_kwlist_d.h
++ifeq ($(PORTNAME), emscripten)
++	rm -f ecpg.wasm
++endif
+\ No newline at end of file
+diff --git a/src/makefiles/Makefile.emscripten b/src/makefiles/Makefile.emscripten
+new file mode 100644
+index 0000000000000000000000000000000000000000..72e4c10a9fba41a8c6cbc93397f7db1b5600525d
+--- /dev/null
++++ b/src/makefiles/Makefile.emscripten
+@@ -0,0 +1,22 @@
++# Use --enable-new-dtags to generate DT_RUNPATH instead of DT_RPATH.
++# This allows LD_LIBRARY_PATH to still work when needed.
++rpath = 
++AROPT = crs
++
++# Rule for building a shared library from a single .o file
++%.so: %.o
++	$(CC) $(CFLAGS) $< $(LDFLAGS) $(LDFLAGS_SL) -shared -o $@
++# Use --enable-new-dtags to generate DT_RUNPATH instead of DT_RPATH.
++# This allows LD_LIBRARY_PATH to still work when needed.
++rpath = 
++AROPT = crs
++
++# Rule for building a shared library from a single .o file
++%.so: %.o
++	$(CC) $(CFLAGS) $< $(LDFLAGS) $(LDFLAGS_SL) -shared -o $@
++
++emscripten_include_dir := $(pkgincludedir)/emscripten
++emscripten_base_dir := $(emscripten_include_dir)/base
++emscripten_imports_dir := $(emscripten_base_dir)/imports
++emscripten_extension_dir := $(emscripten_include_dir)/extension
++emscripten_extension_imports_dir := $(emscripten_extension_dir)/imports
+\ No newline at end of file
+diff --git a/src/makefiles/Makefile.wasi b/src/makefiles/Makefile.wasi
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d37d043ad8c49065d1333a96804450a36fbd34e
+--- /dev/null
++++ b/src/makefiles/Makefile.wasi
+@@ -0,0 +1,16 @@
++# Use --enable-new-dtags to generate DT_RUNPATH instead of DT_RPATH.
++# This allows LD_LIBRARY_PATH to still work when needed.
++rpath = 
++AROPT = crs
++
++# Rule for building a shared library from a single .o file
++%.so: %.o
++	$(CC) $(CFLAGS) $< $(LDFLAGS) $(LDFLAGS_SL) -shared -o $@
++# Use --enable-new-dtags to generate DT_RUNPATH instead of DT_RPATH.
++# This allows LD_LIBRARY_PATH to still work when needed.
++rpath = 
++AROPT = crs
++
++# Rule for building a shared library from a single .o file
++%.so: %.o
++	$(CC) $(CFLAGS) $< $(LDFLAGS) $(LDFLAGS_SL) -shared -o $@
+diff --git a/src/makefiles/pgxs.mk b/src/makefiles/pgxs.mk
+index 0de3737e789b4b2ed30a24b80e4429c410895d33..bf4916166cba1d1b88ed48d4e6650906fdb8e71d 100644
+--- a/src/makefiles/pgxs.mk
++++ b/src/makefiles/pgxs.mk
+@@ -249,6 +249,12 @@ ifdef MODULES
+ ifeq ($(with_llvm), yes)
+ 	$(foreach mod, $(MODULES), $(call install_llvm_module,$(mod),$(mod).bc))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u *.o    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    *.o    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(emscripten_extension_imports_dir)/$(MODULES).imports'
++	rm -f undef.txt defs.txt
++endif # PORTNAME=emscripten
+ endif # MODULES
+ ifdef DOCS
+ ifdef docdir
+@@ -271,6 +277,12 @@ ifdef MODULE_big
+ ifeq ($(with_llvm), yes)
+ 	$(call install_llvm_module,$(MODULE_big),$(OBJS))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u $(OBJS)    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    $(OBJS)    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(emscripten_extension_imports_dir)/$(MODULE_big).imports'
++	rm -f undef.txt defs.txt
++endif # PORTNAME=emscripten
+ 
+ install: install-lib
+ endif # MODULE_big
+@@ -302,6 +314,9 @@ ifdef MODULE_big
+ installdirs: installdirs-lib
+ endif # MODULE_big
+ 
++ifeq ($(PORTNAME), emscripten)
++	$(MKDIR_P) '$(DESTDIR)$(emscripten_extension_imports_dir)'
++endif
+ 
+ uninstall:
+ ifneq (,$(EXTENSION))
+@@ -318,6 +333,9 @@ ifdef MODULES
+ ifeq ($(with_llvm), yes)
+ 	$(foreach mod, $(MODULES), $(call uninstall_llvm_module,$(mod)))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(MODULES).imports'
++endif
+ endif # MODULES
+ ifdef DOCS
+ 	rm -f $(addprefix '$(DESTDIR)$(docdir)/$(docmoduledir)'/, $(DOCS))
+@@ -340,6 +358,10 @@ ifeq ($(with_llvm), yes)
+ 	$(call uninstall_llvm_module,$(MODULE_big))
+ endif # with_llvm
+ 
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(MODULE_big).imports'
++endif
++
+ uninstall: uninstall-lib
+ endif # MODULE_big
+ 
+diff --git a/src/pl/plpgsql/src/Makefile b/src/pl/plpgsql/src/Makefile
+index 63cb96fae3efc9a2e2c546252819bed743a8b408..7bdf2cd3f1e5189553411ec8fee24a21e3cf38b5 100644
+--- a/src/pl/plpgsql/src/Makefile
++++ b/src/pl/plpgsql/src/Makefile
+@@ -53,11 +53,20 @@ install: all install-lib install-data install-headers
+ installdirs: installdirs-lib
+ 	$(MKDIR_P) '$(DESTDIR)$(datadir)/extension'
+ 	$(MKDIR_P) '$(DESTDIR)$(includedir_server)'
++ifeq ($(PORTNAME), emscripten)
++	$(MKDIR_P) '$(DESTDIR)$(emscripten_extension_imports_dir)'
++endif
+ 
+ uninstall: uninstall-lib uninstall-data uninstall-headers
+ 
+ install-data: installdirs
+ 	$(INSTALL_DATA) $(addprefix $(srcdir)/, $(DATA)) '$(DESTDIR)$(datadir)/extension/'
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u $(OBJS)    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    $(OBJS)    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(DESTDIR)$(emscripten_extension_imports_dir)/$(NAME).imports'
++	rm -f undef.txt defs.txt
++endif
+ 
+ # The plpgsql.h header file is needed by instrumentation plugins
+ install-headers: installdirs
+@@ -65,6 +74,9 @@ install-headers: installdirs
+ 
+ uninstall-data:
+ 	rm -f $(addprefix '$(DESTDIR)$(datadir)/extension'/, $(notdir $(DATA)))
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(NAME).imports'
++endif
+ 
+ uninstall-headers:
+ 	rm -f '$(DESTDIR)$(includedir_server)/plpgsql.h'
+diff --git a/src/template/emscripten b/src/template/emscripten
+new file mode 100644
+index 0000000000000000000000000000000000000000..da36f9bf30b6fd966a8c1735ad9cb5f766081ed8
+--- /dev/null
++++ b/src/template/emscripten
+@@ -0,0 +1,56 @@
++# src/template/emscripten
++
++# Prefer unnamed POSIX semaphores if available, unless user overrides choice
++if test x"$PREFERRED_SEMAPHORES" = x"" ; then
++  PREFERRED_SEMAPHORES=UNNAMED_POSIX
++fi
++
++# Force _GNU_SOURCE on; plperl is broken with Perl 5.8.0 otherwise
++# This is also required for ppoll(2), and perhaps other things
++CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE"
++
++# Extra CFLAGS for code that will go into a shared library
++CFLAGS_SL="-fPIC"
++
++# src/template/emscripten
++
++# Prefer unnamed POSIX semaphores if available, unless user overrides choice
++if test x"$PREFERRED_SEMAPHORES" = x"" ; then
++  PREFERRED_SEMAPHORES=UNNAMED_POSIX
++fi
++
++# Force _GNU_SOURCE on; plperl is broken with Perl 5.8.0 otherwise
++# This is also required for ppoll(2), and perhaps other things
++CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE"
++
++# Extra CFLAGS for code that will go into a shared library
++CFLAGS_SL="-fPIC"
++
++# src/template/emscripten
++
++# Prefer unnamed POSIX semaphores if available, unless user overrides choice
++if test x"$PREFERRED_SEMAPHORES" = x"" ; then
++  PREFERRED_SEMAPHORES=UNNAMED_POSIX
++fi
++
++# Force _GNU_SOURCE on; plperl is broken with Perl 5.8.0 otherwise
++# This is also required for ppoll(2), and perhaps other things
++CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE"
++
++# Extra CFLAGS for code that will go into a shared library
++CFLAGS_SL="-fPIC"
++
++# src/template/emscripten
++
++# Prefer unnamed POSIX semaphores if available, unless user overrides choice
++if test x"$PREFERRED_SEMAPHORES" = x"" ; then
++  PREFERRED_SEMAPHORES=UNNAMED_POSIX
++fi
++
++# Force _GNU_SOURCE on; plperl is broken with Perl 5.8.0 otherwise
++# This is also required for ppoll(2), and perhaps other things
++CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE"
++
++# Extra CFLAGS for code that will go into a shared library
++CFLAGS_SL="-fPIC"
++
+diff --git a/src/template/wasi b/src/template/wasi
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc3dc340ceecee0bb016ba853538835eca4cb32b
+--- /dev/null
++++ b/src/template/wasi
+@@ -0,0 +1,28 @@
++# src/template/emscripten
++
++# Prefer unnamed POSIX semaphores if available, unless user overrides choice
++if test x"$PREFERRED_SEMAPHORES" = x"" ; then
++  PREFERRED_SEMAPHORES=UNNAMED_POSIX
++fi
++
++# Force _GNU_SOURCE on; plperl is broken with Perl 5.8.0 otherwise
++# This is also required for ppoll(2), and perhaps other things
++CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE"
++
++# Extra CFLAGS for code that will go into a shared library
++CFLAGS_SL="-fPIC"
++
++# src/template/emscripten
++
++# Prefer unnamed POSIX semaphores if available, unless user overrides choice
++if test x"$PREFERRED_SEMAPHORES" = x"" ; then
++  PREFERRED_SEMAPHORES=UNNAMED_POSIX
++fi
++
++# Force _GNU_SOURCE on; plperl is broken with Perl 5.8.0 otherwise
++# This is also required for ppoll(2), and perhaps other things
++CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE"
++
++# Extra CFLAGS for code that will go into a shared library
++CFLAGS_SL="-fPIC"
++
+diff --git a/src/timezone/Makefile b/src/timezone/Makefile
+index c85e831247a5a8cf7035efa2ce6b73264b2ba8d7..d871b67582378f589b47db63fdf80b5844d09cd2 100644
+--- a/src/timezone/Makefile
++++ b/src/timezone/Makefile
+@@ -48,8 +48,12 @@ endif
+ # but GNU make versions <= 3.78.1 or perhaps later have a bug
+ # that causes a segfault;  GNU make 3.81 or later fixes this.
+ ifeq (,$(ZIC))
++ifeq ($(PORTNAME), emscripten)
++ZIC= /usr/sbin/zic
++else
+ ZIC= ./zic
+ endif
++endif
+ 
+ zic: $(ZICOBJS) | submake-libpgport
+ 	$(CC) $(CFLAGS) $(ZICOBJS) $(LDFLAGS) $(LDFLAGS_EX) $(LIBS) -o $@$(X)
+@@ -77,3 +81,6 @@ endif
+ 
+ clean distclean:
+ 	rm -f zic$(X) $(ZICOBJS) abbrevs.txt
++ifeq ($(PORTNAME), emscripten)
++	rm -f zic.wasm
++endif
+\ No newline at end of file

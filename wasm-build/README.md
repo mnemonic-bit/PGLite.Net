@@ -76,20 +76,32 @@ This builds the core server and its built-in modules, not full feature parity
 with ElectricSQL's distribution (for example, ICU, XML/XSLT and separately
 packaged contrib or third-party extensions are not included).
 
-`patches/postgresql-17.patch` carries the port and callback-based guest ABI
+`patches/postgresql-17/` carries the port and callback-based guest ABI
 from ElectricSQL's [0.3.14 PostgreSQL source revision](https://github.com/electric-sql/postgres-pglite/tree/1195d5388bd5529e0013c45fa816cfcd953d84e0)
 relative to the pristine upstream `REL_17_5` tag. It includes the PostgreSQL
 source changes and the embedded PGlite entry point, not the fork's build
 infrastructure. The .NET build skips JavaScript-only worker initialization and
 does not set a bundled default password on the embedded PostgreSQL role.
 
-The same build script selects `patches/postgresql-20.patch` for PostgreSQL
+The same build script selects `patches/postgresql-20/` for PostgreSQL
 20devel. To reproduce the port, replace `REL_17_5` in the Docker command
 with [`5c6276d533ed519c615c5d60692c95888f171340`](https://github.com/postgres/postgres/commit/5c6276d533ed519c615c5d60692c95888f171340),
 the upstream `master` revision this patch targets. This ports the existing .NET
 guest ABI to 20devel without changing the default PostgreSQL 17.5 build or
 the checked-in 17.5 assets. PostgreSQL 20 uses the compiler's spinlock support
 because upstream removed `--disable-spinlocks`.
+
+Each directory's `series` lists its patches in application order:
+
+1. `01-configure-build.patch`: platform templates, build rules, and build tooling.
+2. `02-single-user-entry-point.patch`: embedded startup, initdb, and backend lifecycle.
+3. `03-wire-hooks.patch`: wire protocol dispatch and callback transport.
+4. `04-emscripten-shims.patch`: WASM platform compatibility and stubs, including
+   the port's existing WASI adaptations.
+
+The build checks each patch before applying it and reports the failing patch
+and upstream commit on drift. The shared `patches/dotnet-initdb.patch` is
+applied after either series.
 
 The **PostgreSQL WASM** Actions workflow accepts an upstream ref on manual
 dispatch (default: `REL_17_5`), smoke-tests the generated files with the .NET
