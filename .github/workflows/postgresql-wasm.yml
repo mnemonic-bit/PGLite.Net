@@ -43,8 +43,10 @@ jobs:
       - name: Run queries using the generated WASM
         run: |
           cp artifacts/pglite.* PGLite.Net/WASM/
+          PGLITE_EXPECTED_POSTGRES_VERSION=$(< artifacts/postgres-version.txt)
+          export PGLITE_EXPECTED_POSTGRES_VERSION
           dotnet test PGLite.Net.Tests --configuration Release \
-            --filter '(FullyQualifiedName~PGLiteTests&FullyQualifiedName!~QueryReturnsPostgresVersion)|FullyQualifiedName~DiskReopensDatabaseWithoutAnExplicitSave|FullyQualifiedName~HybridLoadsOnlyTheLastExplicitSave'
+            --filter 'FullyQualifiedName~PGLiteTests|FullyQualifiedName~DiskReopensDatabaseWithoutAnExplicitSave|FullyQualifiedName~HybridLoadsOnlyTheLastExplicitSave'
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

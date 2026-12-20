@@ -63,7 +63,7 @@ The script fetches the selected branch, tag, or commit from
 port to a fresh checkout, and compiles and packages it with Emscripten. It
 does not fetch ElectricSQL's fork, image, extensions, or prebuilt WASM.
 The output includes `pglite.wasm`, `pglite.data`, the matching
-`pglite.data.manifest.json`, the upstream commit ID, and the PostgreSQL license.
+`pglite.data.manifest.json`, the upstream version and commit ID, and the PostgreSQL license.
 Use the three `pglite.*` files together; the manifest records offsets into
 that exact data bundle.
 
@@ -83,7 +83,8 @@ source changes and the embedded PGlite entry point, not the fork's build
 infrastructure. The .NET build skips JavaScript-only worker initialization and
 does not set a bundled default password on the embedded PostgreSQL role.
 
-The builder selects a patch series based on the upstream major version. To
+The builder reads the major version from the fetched source's `configure`
+file and requires a matching `patches/postgresql-<major>/series`. To
 build another version of the existing .NET guest ABI, replace `REL_17_5` in
 the Docker command with one of these targets:
 
@@ -122,7 +123,8 @@ applied after the selected series.
 
 The **PostgreSQL WASM** Actions workflow accepts an upstream ref on manual
 dispatch (default: `REL_17_5`), smoke-tests the generated files with the .NET
-host, and uploads them as an artifact. Pull requests build all four targets
+host (including checking the server version against the fetched source), and
+uploads them as an artifact. Pull requests build all four targets
 listed above. Nightly runs still track live upstream
 `master`; if it moves beyond what the patch supports, the run reports the
 failure rather than silently substituting a different revision.

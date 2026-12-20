@@ -22,18 +22,23 @@ git checkout --quiet --detach FETCH_HEAD
 commit=$(git rev-parse HEAD)
 echo "Building PostgreSQL $ref at $commit"
 
-major=$(sed -n "s/^PACKAGE_VERSION='\([0-9][0-9]*\)[^']*'$/\1/p" configure)
-configure_flags=()
-case "$major" in
-    17) configure_flags+=(--disable-spinlocks) ;;
-    18|19|20) ;;
-    *)
-        echo "No PostgreSQL WASM port is available for $ref ($commit), major version ${major:-unknown}." >&2
-        exit 1
-        ;;
-esac
-
+version=
+if [[ -f configure ]]; then
+    version=$(sed -n "s/^PACKAGE_VERSION='\([0-9][^']*\)'$/\1/p" configure)
+fi
+major=${version%%[!0-9]*}
 series_dir="$builder/patches/postgresql-$major"
+if [[ -z $major || ! -f "$series_dir/series" || ! -s "$series_dir/series" ]]; then
+    echo "No PostgreSQL WASM patch series is available for $ref ($commit), major version ${major:-unknown}." >&2
+    exit 1
+fi
+echo "Using patches/postgresql-$major for PostgreSQL $version"
+
+configure_flags=()
+if [[ $major == 17 ]]; then
+    configure_flags+=(--disable-spinlocks)
+fi
+
 while IFS= read -r patch; do
     if ! git apply --check --whitespace=nowarn "$series_dir/$patch"; then
         echo "The PostgreSQL $major WASM patch $patch does not apply to $ref ($commit); a port for this upstream revision is required." >&2
@@ -91,3 +96,4 @@ install -m 644 pglite.wasm pglite.data "$output"
 install -m 644 preload.js.metadata "$output/pglite.data.manifest.json"
 install -m 644 COPYRIGHT "$output/POSTGRESQL-LICENSE"
 printf '%s\n' "$commit" > "$output/postgres-commit.txt"
+printf '%s\n' "$version" > "$output/postgres-version.txt"
