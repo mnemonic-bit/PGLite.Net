@@ -86,6 +86,11 @@ replacement. If a lock still blocks replacement after a brief retry, saving
 throws and leaves the previous archive unchanged.
 Temporary tables and other session state are not part of the persistence guarantee.
 
+## Importing from SQLite
+
+Use [PGLite.Net.DataPump](PGLite.Net.DataPump/README.md) to copy SQLite tables
+into a PGLite.Net database or write a PGDATA archive directly.
+
 ## Entity Framework Core and Npgsql
 
 Reference `PGLite.Net.EntityFrameworkCore` for EF Core, or just

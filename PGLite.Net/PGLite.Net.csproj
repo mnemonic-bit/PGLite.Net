@@ -17,7 +17,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="WASM\pglite.wasm;WASM\pglite.data;WASM\pglite.data.manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="WASM\pglite.wasm;WASM\pglite.data;WASM\pglite.data.manifest.json"
+          CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="WASM/%(Filename)%(Extension)" />
+    <None Update="Build\PGLite.Net.targets" Pack="true" PackagePath="buildTransitive/PGLite.Net.targets" />
   </ItemGroup>
 
 </Project>
