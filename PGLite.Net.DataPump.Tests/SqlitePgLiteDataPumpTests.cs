@@ -94,7 +94,7 @@ public sealed class SqlitePgLiteDataPumpTests : IDisposable
     }
 
     [Fact]
-    public async Task PumpSkipsForeignKeysBetweenDifferentMappedTypes()
+    public async Task PumpSkipsForeignKeysBetweenIncompatibleMappedTypes()
     {
         var source = CreateSource("""
             CREATE TABLE parent (id INTEGER PRIMARY KEY);
@@ -114,6 +114,34 @@ public sealed class SqlitePgLiteDataPumpTests : IDisposable
         database.Query("INSERT INTO child VALUES ('99', 1)");
         Action invalidIntegerKey = () => database.Query("INSERT INTO child VALUES ('1', 99)");
         invalidIntegerKey.Should().Throw<PGLiteException>().Which.SqlState.Should().Be("23503");
+    }
+
+    [Theory]
+    [InlineData("BIGINT", "NUMERIC", true)]
+    [InlineData("BIGINT", "REAL", true)]
+    [InlineData("NUMERIC", "REAL", true)]
+    [InlineData("NUMERIC", "BIGINT", false)]
+    [InlineData("REAL", "BIGINT", false)]
+    [InlineData("REAL", "NUMERIC", false)]
+    public async Task PumpPreservesNumericForeignKeysOnlyInSupportedDirections(
+        string childType, string parentType, bool supported)
+    {
+        var source = CreateSource($"""
+            CREATE TABLE parent (id {parentType} PRIMARY KEY);
+            CREATE TABLE child (parent_id {childType} REFERENCES parent(id));
+            INSERT INTO parent VALUES (1);
+            INSERT INTO child VALUES (1);
+            """);
+        using var database = new PGLite();
+
+        await new SqlitePgLiteDataPump().PumpAsync(source, database);
+
+        database.Query("SELECT parent_id FROM child").Rows.Should().ContainSingle().Which.Should().Equal("1");
+        Action insertOrphan = () => database.Query("INSERT INTO child VALUES (99)");
+        if (supported)
+            insertOrphan.Should().Throw<PGLiteException>().Which.SqlState.Should().Be("23503");
+        else
+            insertOrphan.Should().NotThrow();
     }
 
     [Fact]

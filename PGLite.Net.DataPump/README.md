@@ -57,5 +57,7 @@ settings are not migrated. Generated columns, expression defaults other than
 the supported time keywords, partial/expression indexes, and indexes using
 non-BINARY collations are rejected. Custom column collations and SQLite-specific
 conflict algorithms are not reproduced.
-Foreign keys are omitted if any child column maps to a different PostgreSQL
-type than its referenced column.
+Foreign keys are omitted if PostgreSQL cannot enforce a constraint between the
+mapped types. Across numeric types, a `bigint` child can reference `numeric` or
+`double precision`, and a `numeric` child can reference `double precision`.
+PostgreSQL does not support the reverse directions for foreign keys.
