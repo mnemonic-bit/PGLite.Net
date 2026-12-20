@@ -57,3 +57,5 @@ settings are not migrated. Generated columns, expression defaults other than
 the supported time keywords, partial/expression indexes, and indexes using
 non-BINARY collations are rejected. Custom column collations and SQLite-specific
 conflict algorithms are not reproduced.
+Foreign keys are omitted if any child column maps to a different PostgreSQL
+type than its referenced column.

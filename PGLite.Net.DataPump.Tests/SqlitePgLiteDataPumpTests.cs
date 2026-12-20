@@ -94,6 +94,29 @@ public sealed class SqlitePgLiteDataPumpTests : IDisposable
     }
 
     [Fact]
+    public async Task PumpSkipsForeignKeysBetweenDifferentMappedTypes()
+    {
+        var source = CreateSource("""
+            CREATE TABLE parent (id INTEGER PRIMARY KEY);
+            CREATE TABLE child (
+                parent_as_text TEXT REFERENCES parent,
+                parent_as_integer INTEGER REFERENCES parent
+            );
+            INSERT INTO parent VALUES (1);
+            INSERT INTO child VALUES ('1', 1);
+            """);
+        using var database = new PGLite();
+
+        await new SqlitePgLiteDataPump().PumpAsync(source, database);
+
+        database.Query("SELECT parent_as_text, parent_as_integer FROM child").Rows.Should().ContainSingle()
+            .Which.Should().Equal("1", "1");
+        database.Query("INSERT INTO child VALUES ('99', 1)");
+        Action invalidIntegerKey = () => database.Query("INSERT INTO child VALUES ('1', 99)");
+        invalidIntegerKey.Should().Throw<PGLiteException>().Which.SqlState.Should().Be("23503");
+    }
+
+    [Fact]
     public async Task InvalidForeignKeyRollsBackAllTargetChanges()
     {
         var source = CreateSource("""

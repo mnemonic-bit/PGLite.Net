@@ -222,11 +222,17 @@ public sealed class SqlitePgLiteDataPump(SqlitePgLiteDataPumpOptions? options = 
                 throw new NotSupportedException($"Foreign key on '{table.Name}' references missing table '{key.ParentTable}'.");
             }
 
-            var childColumns = Identifiers(key.Columns.Select(column => ResolveColumn(table, column.Child)));
-            var parentColumns = key.Columns.All(column => column.Parent is null)
-                ? ""
-                : $" ({Identifiers(key.Columns.Select(column => ResolveColumn(parent, column.Parent!)))})";
-            target.Query($"ALTER TABLE {Table(table.Name)} ADD FOREIGN KEY ({childColumns}) " +
+            var children = key.Columns.Select(column => ResolveColumn(table, column.Child)).ToArray();
+            var implicitParentKey = key.Columns.All(column => column.Parent is null);
+            var parents = implicitParentKey
+                ? parent.PrimaryKey
+                : key.Columns.Select(column => ResolveColumn(parent, column.Parent!)).ToArray();
+            if (children.Length == parents.Length &&
+                children.Zip(parents).Any(pair => pair.First.TargetType != pair.Second.TargetType))
+                continue;
+
+            var parentColumns = implicitParentKey ? "" : $" ({Identifiers(parents.Select(column => column.Name))})";
+            target.Query($"ALTER TABLE {Table(table.Name)} ADD FOREIGN KEY ({Identifiers(children.Select(column => column.Name))}) " +
                 $"REFERENCES {Table(parent.Name)}{parentColumns} ON UPDATE {Action(key.OnUpdate)} ON DELETE {Action(key.OnDelete)}");
         }
     }
@@ -248,8 +254,8 @@ public sealed class SqlitePgLiteDataPump(SqlitePgLiteDataPumpOptions? options = 
     private static string SqliteName(string name) =>
         string.Concat(name.Select(c => c is >= 'A' and <= 'Z' ? char.ToLowerInvariant(c) : c));
 
-    private static string ResolveColumn(SqliteTable table, string name) =>
-        table.Columns.FirstOrDefault(column => SqliteName(column.Name) == SqliteName(name))?.Name
+    private static SqliteColumn ResolveColumn(SqliteTable table, string name) =>
+        table.Columns.FirstOrDefault(column => SqliteName(column.Name) == SqliteName(name))
         ?? throw new NotSupportedException($"Column '{name}' not found in referenced table '{table.Name}'.");
 
     private static string Action(string action) => action switch
