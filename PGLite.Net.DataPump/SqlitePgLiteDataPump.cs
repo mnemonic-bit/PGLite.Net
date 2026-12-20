@@ -39,7 +39,7 @@ public sealed class SqlitePgLiteDataPump(SqlitePgLiteDataPumpOptions? options = 
             foreach (var table in ordered)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                CreateTable(table, target);
+                CreateTable(table, sourceTransaction, target);
                 await CopyRowsAsync(table, sourceTransaction, target, cancellationToken);
             }
 
@@ -122,7 +122,7 @@ public sealed class SqlitePgLiteDataPump(SqlitePgLiteDataPumpOptions? options = 
         }
     }
 
-    private static void CreateTable(SqliteTable table, PGLite target)
+    private static void CreateTable(SqliteTable table, SqliteTransaction source, PGLite target)
     {
         var definitions = new List<string>();
         foreach (var column in table.Columns)
@@ -137,7 +137,7 @@ public sealed class SqlitePgLiteDataPump(SqlitePgLiteDataPumpOptions? options = 
             {
                 try
                 {
-                    definition += " DEFAULT " + Default(column.Default, type);
+                    definition += " DEFAULT " + Default(column.Default, type, source);
                 }
                 catch (NotSupportedException ex)
                 {

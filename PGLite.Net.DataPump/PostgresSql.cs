@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 
 namespace PGLiteNet.DataPump;
 
@@ -55,7 +56,7 @@ internal static partial class PostgresSql
         _ => throw new NotSupportedException($"Cannot convert a SQLite {value.GetType().Name} value to PostgreSQL {targetType}.")
     };
 
-    public static string Default(string expression, string targetType)
+    public static string Default(string expression, string targetType, SqliteTransaction source)
     {
         var term = expression.Trim();
         while (term.Length >= 2 && term[0] == '(' && term[^1] == ')')
@@ -69,17 +70,17 @@ internal static partial class PostgresSql
             if (targetType == "text")
                 return Literal(value);
             if (NumberDefault().IsMatch(value))
-                return NumericDefault(value, targetType);
+                return NumericDefault(value, targetType, source, quoted: true);
             if (targetType == "boolean" && BooleanDefault(value) is { } boolean)
                 return boolean;
         }
         if (targetType == "bytea" && BlobDefault().IsMatch(term))
             return Binary(term[2..^1]);
         if (NumberDefault().IsMatch(term))
-            return NumericDefault(term, targetType);
+            return NumericDefault(term, targetType, source);
 
         if (BooleanDefault(term) is { } keyword)
-            return NumericDefault(keyword == "TRUE" ? "1" : "0", targetType);
+            return Value(keyword == "TRUE" ? 1L : 0L, targetType);
         if (targetType == "text")
         {
             var format = term.ToUpperInvariant() switch
@@ -95,14 +96,20 @@ internal static partial class PostgresSql
         throw new NotSupportedException($"Unsupported SQLite default for PostgreSQL {targetType}: {expression}");
     }
 
-    private static string NumericDefault(string term, string targetType)
+    private static string NumericDefault(string term, string targetType, SqliteTransaction source, bool quoted = false)
     {
         if (long.TryParse(term, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer)
             && targetType != "bytea")
             return Value(integer, targetType);
-        if (targetType is "double precision" or "numeric" or "text")
-            return Literal(term);
-        throw new NotSupportedException($"Unsupported numeric default for PostgreSQL {targetType}: {term}");
+
+        var sql = targetType == "text" ? "SELECT CAST(CAST($name AS REAL) AS TEXT)"
+            : quoted ? "SELECT CAST($name AS NUMERIC)" : "SELECT CAST($name AS REAL)";
+        using var command = SqliteTable.Command(source, sql, term);
+        var value = command.ExecuteScalar()!;
+        if (targetType is "bigint" or "boolean" or "numeric" && value is double real &&
+            double.IsInteger(real) && real > long.MinValue && real < (double)long.MaxValue)
+            value = (long)real;
+        return Value(value, targetType);
     }
 
     private static string? BooleanDefault(string term) => term.ToUpperInvariant() switch

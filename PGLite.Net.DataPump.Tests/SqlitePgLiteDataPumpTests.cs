@@ -117,6 +117,30 @@ public sealed class SqlitePgLiteDataPumpTests : IDisposable
     }
 
     [Fact]
+    public async Task PumpPreservesNumericDefaultsAfterSqliteAffinityConversion()
+    {
+        var source = CreateSource("""
+            CREATE TABLE items (
+                id INTEGER PRIMARY KEY,
+                text_value TEXT DEFAULT 1e3,
+                integer_value INTEGER DEFAULT 1.0,
+                boolean_value BOOLEAN DEFAULT 1.0,
+                numeric_value NUMERIC DEFAULT 1.0
+            );
+            INSERT INTO items DEFAULT VALUES;
+            """);
+        using var database = new PGLite();
+
+        await new SqlitePgLiteDataPump().PumpAsync(source, database);
+
+        database.Query("SELECT text_value, integer_value, boolean_value, numeric_value FROM items")
+            .Rows.Should().ContainSingle().Which.Should().Equal("1000.0", "1", "t", "1");
+        database.Query("""
+            INSERT INTO items DEFAULT VALUES RETURNING text_value, integer_value, boolean_value, numeric_value
+            """).Rows.Should().ContainSingle().Which.Should().Equal("1000.0", "1", "t", "1");
+    }
+
+    [Fact]
     public async Task InvalidForeignKeyRollsBackAllTargetChanges()
     {
         var source = CreateSource("""
