@@ -1,0 +1,48 @@
+name: PostgreSQL WASM
+
+on:
+  schedule:
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+    inputs:
+      postgres_ref:
+        description: Upstream PostgreSQL branch, tag or commit
+        type: string
+        default: REL_17_5
+  pull_request:
+    paths:
+      - 'wasm-build/**'
+      - '.github/workflows/postgresql-wasm.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      POSTGRES_REF: ${{ github.event_name == 'schedule' && 'master' || inputs.postgres_ref || 'REL_17_5' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build WASM from upstream PostgreSQL
+        run: |
+          mkdir -p artifacts
+          docker build --platform linux/amd64 -t pglite-net-wasm-builder:3.1.74 wasm-build
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,src=$PWD/wasm-build,dst=/builder,readonly" \
+            --mount "type=bind,src=$PWD/artifacts,dst=/out" \
+            pglite-net-wasm-builder:3.1.74 bash /builder/build.sh "$POSTGRES_REF"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Run queries using the generated WASM
+        run: |
+          cp artifacts/pglite.* PGLite.Net/WASM/
+          dotnet test PGLite.Net.Tests --configuration Release \
+            --filter 'FullyQualifiedName~PGLiteTests&FullyQualifiedName!~QueryReturnsPostgresVersion'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: postgresql-wasm
+          path: artifacts/
+          if-no-files-found: error
