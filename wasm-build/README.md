@@ -98,6 +98,16 @@ PostgreSQL 18 and later use the compiler's spinlock support because upstream
 removed `--disable-spinlocks`. The default build and checked-in assets stay
 at PostgreSQL 17.5.
 
+After building the pinned 20devel revision, run the full .NET suite (including
+the EF Core specifications) against the generated bundle:
+
+```sh
+cp artifacts/pglite.* PGLite.Net/WASM/
+PGLITE_EXPECTED_POSTGRES_VERSION=20devel dotnet test PGLite.Net.sln --configuration Release
+```
+
+The version assertion defaults to 17.5 for the checked-in bundle.
+
 Each directory's `series` lists its patches in application order:
 
 1. `01-configure-build.patch`: platform templates, build rules, and build tooling.
