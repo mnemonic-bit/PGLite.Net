@@ -238,8 +238,7 @@ public sealed class SqlitePgLiteDataPump(SqlitePgLiteDataPumpOptions? options = 
     }
 
     private static bool ForeignKeyTypesAreCompatible(string child, string parent) =>
-        child == parent || (child, parent) is
-            ("bigint", "numeric" or "double precision") or ("numeric", "double precision");
+        child == parent || (child, parent) is ("bigint", "numeric");
 
     private static void ResetIdentity(SqliteTable table, PGLite target)
     {

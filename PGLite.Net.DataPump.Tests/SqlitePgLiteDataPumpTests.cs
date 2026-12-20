@@ -118,12 +118,13 @@ public sealed class SqlitePgLiteDataPumpTests : IDisposable
 
     [Theory]
     [InlineData("BIGINT", "NUMERIC", true)]
-    [InlineData("BIGINT", "REAL", true)]
-    [InlineData("NUMERIC", "REAL", true)]
+    [InlineData("REAL", "REAL", true)]
+    [InlineData("BIGINT", "REAL", false)]
+    [InlineData("NUMERIC", "REAL", false)]
     [InlineData("NUMERIC", "BIGINT", false)]
     [InlineData("REAL", "BIGINT", false)]
     [InlineData("REAL", "NUMERIC", false)]
-    public async Task PumpPreservesNumericForeignKeysOnlyInSupportedDirections(
+    public async Task PumpPreservesOnlyExactNumericForeignKeyPairs(
         string childType, string parentType, bool supported)
     {
         var source = CreateSource($"""
