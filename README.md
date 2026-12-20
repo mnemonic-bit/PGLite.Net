@@ -1,9 +1,13 @@
 # PGLite.Net
 
 PGLite.Net is a .NET library that embeds PostgreSQL in your application. It runs
-[PGlite](https://github.com/electric-sql/pglite), ElectricSQL's build of PostgreSQL
-compiled to WebAssembly, inside the [Wasmtime](https://github.com/bytecodealliance/wasmtime-dotnet)
-runtime. No PostgreSQL server, Docker container or native binaries are needed.
+PostgreSQL compiled to WebAssembly inside the
+[Wasmtime](https://github.com/bytecodealliance/wasmtime-dotnet) runtime. No PostgreSQL
+server, Docker container or native binaries are needed.
+
+The project is inspired by ElectricSQL's [PGlite](https://github.com/electric-sql/pglite).
+The PostgreSQL WebAssembly build is produced with this repository's own
+[build toolchain](wasm-build/README.md).
 
 > **Status:** early development. The API is small and may change.
 
@@ -182,6 +186,12 @@ To advance the rollout:
 | `PGLite.Net.Tests/` | xUnit tests |
 | `PGLite.Net.EFCore.SpecificationTests/` | Microsoft's relational EF Core specifications backed by PGLite |
 | [`wasm-build/`](wasm-build/README.md) | PostgreSQL WASM build toolchain image |
+
+## Acknowledgements
+
+PGLite.Net is inspired by [PGlite](https://github.com/electric-sql/pglite) from
+[ElectricSQL](https://electric-sql.com), which showed that PostgreSQL can run as an
+embedded WebAssembly database.
 
 ## License
 
