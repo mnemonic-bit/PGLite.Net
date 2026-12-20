@@ -57,6 +57,17 @@ namespace PGLiteNet.Tests
         }
 
         [Fact]
+        public void NewDatabaseUsesDefaultDataChecksums()
+        {
+            using var pgLite = new PGLite();
+
+            var version = pgLite.Query("SHOW server_version_num").Rows.Should().ContainSingle().Which.Should().ContainSingle().Which;
+
+            pgLite.Query("SHOW data_checksums").Rows.Should().ContainSingle().Which.Should().Equal(
+                int.Parse(version!) >= 180000 ? "on" : "off");
+        }
+
+        [Fact]
         public void QuerySupportsMultipleRowsColumnsAndNulls()
         {
             using var pgLite = new PGLite();

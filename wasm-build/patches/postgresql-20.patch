@@ -1,0 +1,4687 @@
+diff --git a/pglite-wasm/interactive_one.c b/pglite-wasm/interactive_one.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..c520e2d149c7406c4ce30b4dc25dba89bdef0911
+--- /dev/null
++++ b/pglite-wasm/interactive_one.c
+@@ -0,0 +1,403 @@
++#include <unistd.h>  // access, unlink
++#define PGL_LOOP
++volatile sigjmp_buf local_sigjmp_buf;
++
++// track back how many ex raised in steps of the loop until sucessfull clear_error
++volatile int canary_ex = 0;
++
++extern void AbortTransaction(void);
++extern void CleanupTransaction(void);
++extern void ClientAuthentication(Port *port);
++
++extern int	ProcessStartupPacket(Port *port, bool ssl_done, bool gss_done);
++
++#define PG_MAX_AUTH_TOKEN_LENGTH	65535
++static char *
++recv_password_packet(Port *port) {
++	StringInfoData buf;
++	int			mtype;
++
++	pq_startmsgread();
++
++	/* Expect 'p' message type */
++	mtype = pq_getbyte();
++	if (mtype != 'p')
++	{
++		/*
++		 * If the client just disconnects without offering a password, don't
++		 * make a log entry.  This is legal per protocol spec and in fact
++		 * commonly done by psql, so complaining just clutters the log.
++		 */
++		if (mtype != EOF)
++			ereport(ERROR,
++					(errcode(ERRCODE_PROTOCOL_VIOLATION),
++					 errmsg("expected password response, got message type %d",
++							mtype)));
++		return NULL;			/* EOF or bad message type */
++	}
++
++	initStringInfo(&buf);
++	if (pq_getmessage(&buf, PG_MAX_AUTH_TOKEN_LENGTH))	/* receive password */
++	{
++		/* EOF - pq_getmessage already logged a suitable message */
++		pfree(buf.data);
++		return NULL;
++	}
++
++	/*
++	 * Apply sanity check: password packet length should agree with length of
++	 * contained string.  Note it is safe to use strlen here because
++	 * StringInfo is guaranteed to have an appended '\0'.
++	 */
++	if (strlen(buf.data) + 1 != buf.len)
++		ereport(ERROR,
++				(errcode(ERRCODE_PROTOCOL_VIOLATION),
++				 errmsg("invalid password packet size")));
++
++	/*
++	 * Don't allow an empty password. Libpq treats an empty password the same
++	 * as no password at all, and won't even try to authenticate. But other
++	 * clients might, so allowing it would be confusing.
++	 *
++	 * Note that this only catches an empty password sent by the client in
++	 * plaintext. There's also a check in CREATE/ALTER USER that prevents an
++	 * empty string from being stored as a user's password in the first place.
++	 * We rely on that for MD5 and SCRAM authentication, but we still need
++	 * this check here, to prevent an empty password from being used with
++	 * authentication methods that check the password against an external
++	 * system, like PAM, LDAP and RADIUS.
++	 */
++	if (buf.len == 1)
++		ereport(ERROR,
++				(errcode(ERRCODE_INVALID_PASSWORD),
++				 errmsg("empty password returned by client")));
++
++	/* Do not echo password to logs, for security. */
++	elog(DEBUG5, "received password packet");
++	return buf.data;
++}
++
++
++int md5Salt_len  = 4;
++char md5Salt[4];
++ClientSocket dummy_sock;
++
++static void io_init(bool in_auth, bool out_auth) {
++    ClientAuthInProgress = in_auth;
++#ifdef PG16
++	pq_init();					/* initialize libpq to talk to client */
++    MyProcPort = (Port *) calloc(1, sizeof(Port));
++#else
++    MyProcPort = pq_init(&dummy_sock);
++#endif
++	whereToSendOutput = DestRemote; /* now safe to ereport to client */
++
++    if (!MyProcPort) {
++        PDEBUG("# 155: io_init   --------- NO CLIENT (oom) ---------");
++        abort();
++    }
++#ifdef PG16
++    MyProcPort->canAcceptConnections = CAC_OK;
++#endif
++    ClientAuthInProgress = out_auth;
++    PDEBUG("\n\n\n# 165: io_init  --------- Ready for CLIENT ---------");
++}
++
++
++volatile bool is_wire = true;
++extern void pq_startmsgread(void);
++
++__attribute__((export_name("clear_error")))
++void
++clear_error() {
++    error_context_stack = NULL;
++    HOLD_INTERRUPTS();
++
++    disable_all_timeouts(false);	/* do first to avoid race condition */
++    QueryCancelPending = false;
++    idle_in_transaction_timeout_enabled = false;
++    idle_session_timeout_enabled = false;
++    DoingCommandRead = false;
++
++    pq_comm_reset();
++    EmitErrorReport();
++    debug_query_string = NULL;
++
++    AbortCurrentTransaction();
++
++    if (am_walsender)
++        WalSndErrorCleanup();
++
++    PortalErrorCleanup();
++    if (MyReplicationSlot != NULL)
++        ReplicationSlotRelease();
++#ifdef PG16
++    ReplicationSlotCleanup();
++#else
++    ReplicationSlotCleanup(false);
++#endif
++
++    MemoryContextSwitchTo(TopMemoryContext);
++    FlushErrorState();
++
++    if (doing_extended_query_message)
++        ignore_till_sync = true;
++
++    xact_started = false;
++
++    if (pq_is_reading_msg())
++        ereport(FATAL,
++                (errcode(ERRCODE_PROTOCOL_VIOLATION),
++                 errmsg("terminating connection because protocol synchronization was lost")));
++
++    RESUME_INTERRUPTS();
++
++    /*
++     * If we were handling an extended-query-protocol message, skip till next Sync.
++     * This also causes us not to issue ReadyForQuery (until we get Sync).
++     */
++
++    if (!ignore_till_sync)
++        send_ready_for_query = true;
++}
++
++void
++startup_auth() {
++    /* code is in handshake/auth domain so read whole msg now */
++    send_ready_for_query = false;
++
++    if (ProcessStartupPacket(MyProcPort, true, true) != STATUS_OK) {
++        PDEBUG("# 271: ProcessStartupPacket !OK");
++    } else {
++
++        sf_connected++;
++        PDEBUG("# 273: sending auth request");
++        //ClientAuthentication(MyProcPort);
++
++ClientAuthInProgress = true;
++        md5Salt[0]=0x01;
++        md5Salt[1]=0x23;
++        md5Salt[2]=0x45;
++        md5Salt[3]=0x56;
++        {
++            StringInfoData buf;
++            pq_beginmessage(&buf, 'R');
++            pq_sendint32(&buf, (int32) AUTH_REQ_MD5);
++            if (md5Salt_len > 0)
++                pq_sendbytes(&buf, md5Salt, md5Salt_len);
++            pq_endmessage(&buf);
++            pq_flush();
++        }
++    }
++}
++
++
++void
++startup_pass(bool check) {
++    // auth 'p'
++    if (check) {
++        char *passwd = recv_password_packet(MyProcPort);
++        PDEBUG("# 223: auth recv password: md5***");
++        /*
++        // TODO: CheckMD5Auth
++            if (passwd == NULL)
++                return STATUS_EOF;
++            if (shadow_pass)
++                result = md5_crypt_verify(port->user_name, shadow_pass, passwd, md5Salt, md5Salt_len, logdetail);
++            else
++                result = STATUS_ERROR;
++        */
++        pfree(passwd);
++    } else {
++        PDEBUG("# 310: auth skip");
++    }
++    ClientAuthInProgress = false;
++
++    {
++        StringInfoData buf;
++        pq_beginmessage(&buf, 'R');
++        pq_sendint32(&buf, (int32) AUTH_REQ_OK);
++        pq_endmessage(&buf);
++    }
++
++    BeginReportingGUCOptions();
++    pgstat_report_connect(MyDatabaseId);
++    {
++        StringInfoData buf;
++        pq_beginmessage(&buf, 'K');
++        pq_sendint32(&buf, (int32) MyProcPid);
++        pq_sendint32(&buf, (int32) MyCancelKey);
++        pq_endmessage(&buf);
++    }
++PDEBUG("# 330: TODO: set a pgl started flag");
++    send_ready_for_query = true;
++    ignore_till_sync = false;
++    volatile int sf_connected = 0;
++}
++
++__attribute__((export_name("interactive_one"))) void
++interactive_one(int packetlen, int peek) {
++    // int	peek = -1;  /* preview of firstchar with no pos change */
++	int firstchar = 0;  /* character read from getc() */
++    bool pipelining = true;
++	StringInfoData input_message;
++	StringInfoData *inBuf;
++    FILE *stream ;
++    FILE *fp = NULL;
++    // int packetlen;
++
++    bool had_notification = notifyInterruptPending;
++    bool notified = false;
++    // send_ready_for_query = false;
++
++    if (!MyProcPort) {
++        PDEBUG("# 353: client created");
++        io_init(is_wire, false);
++    }
++
++#if PGDEBUG
++    puts("\n\n# 369: interactive_one");
++    if (notifyInterruptPending)
++        PDEBUG("# 371: has notification !");
++#endif
++
++    MemoryContextSwitchTo(MessageContext);
++    MemoryContextReset(MessageContext);
++
++    initStringInfo(&input_message);
++
++    inBuf = &input_message;
++
++	InvalidateCatalogSnapshotConditionally();
++
++	if (send_ready_for_query) {
++
++		if (IsAbortedTransactionBlockState()) {
++			PDEBUG("@@@@ TODO 403: idle in transaction (aborted)");
++		}
++		else if (IsTransactionOrTransactionBlock()) {
++			PDEBUG("@@@@ TODO 406: idle in transaction");
++		} else {
++			if (notifyInterruptPending) {
++				ProcessNotifyInterrupt(false);
++                notified = true;
++            }
++        }
++        send_ready_for_query = false;
++    }
++
++    DoingCommandRead = true;
++
++    whereToSendOutput = DestRemote;
++
++#if PGDEBUG
++    if (packetlen)
++        IO[packetlen]=0; // wire blocks are not zero terminated
++    printf("\n# 524: fd=%d is_embed=%d is_repl=%d is_wire=%d fd %s,len=%d peek=%d [%s]\n", MyProcPort->sock, is_embed, is_repl, is_wire, PGS_OLOCK, packetlen, peek, IO);
++#endif
++
++    resetStringInfo(inBuf);
++
++    if (packetlen<2) {
++        puts("# 536: WARNING: empty packet");
++        goto return_early;
++    }
++
++incoming:
++#if defined(__EMSCRIPTEN__) || defined(__wasi__) //PGDEBUG
++#   include "pgl_sjlj.c"
++#else
++    #error "sigsetjmp unsupported"
++#endif // wasi
++
++
++    while (pipelining) {
++        DoingCommandRead = true;
++        if (is_wire) {
++            /* wire on a socket may auth */
++            /* would be handled as error by pg_proto block */
++            if (peek==0) {
++                PDEBUG("# 540: handshake/auth");
++                startup_auth();
++                PDEBUG("# 542: auth request");
++                break;
++            }
++
++            if (peek==112) {
++                PDEBUG("# 547: password");
++                startup_pass(true);
++                break;
++            }
++
++            firstchar = SocketBackend(inBuf);
++
++            pipelining = pq_buffer_remaining_data()>0;
++#if PGDEBUG
++            if (!pipelining) {
++                printf("# 556: end of wire, rfq=%d\n", send_ready_for_query);
++            } else {
++                printf("# 558: no end of wire -> pipelining, rfq=%d\n", send_ready_for_query);
++            }
++#endif
++        } else {
++            /* nowire */
++            // pipelining = false;
++            if (firstchar == EOF && inBuf->len == 0) {
++                firstchar = EOF;
++            } else {
++                appendStringInfoChar(inBuf, (char) '\0');
++            	firstchar = 'Q';
++            }
++        }
++        DoingCommandRead = false;
++
++        if (!ignore_till_sync) {
++            /* initially, or after error */
++            // send_ready_for_query = true;
++            if (notifyInterruptPending)
++               ProcessClientReadInterrupt(true);
++        } else {
++            /* ignoring till sync will skip all pipeline */
++            if (firstchar != EOF) {
++                if (firstchar != 'S') {
++                    continue;
++                }
++            }
++        }
++
++        #include "pg_proto.c"
++
++        if (pipelining) {
++            pipelining = pq_buffer_remaining_data()>0;
++            if (pipelining && send_ready_for_query) {
++puts("# 631:  PIPELINING + rfq");
++                ReadyForQuery(whereToSendOutput);
++                send_ready_for_query = false;
++            }
++        }
++    }
++
++wire_flush:
++    if (!ClientAuthInProgress) {
++        /* process notifications (SYNC) */
++        if (notifyInterruptPending)
++           ProcessNotifyInterrupt(false);
++        if (send_ready_for_query) {
++            PDEBUG("# 602: end packet - sending rfq\n");
++            ReadyForQuery(DestRemote);
++            //done at postgres.c 4623
++            send_ready_for_query = false;
++        } else {
++            PDEBUG("# 606: end packet - with no rfq\n");
++        }
++    } else {
++        PDEBUG("# 609: end packet (ClientAuthInProgress - no rfq)\n");
++    }
++
++return_early:;
++    // reset EX counter
++    canary_ex = 0;
++    pq_flush();
++}
++
++#undef PGL_LOOP
+\ No newline at end of file
+diff --git a/pglite-wasm/pg_main.c b/pglite-wasm/pg_main.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..48d0a9de258854f9130610c24d07eef6df82a257
+--- /dev/null
++++ b/pglite-wasm/pg_main.c
+@@ -0,0 +1,554 @@
++
++// for handling REVOKE exception in initdb
++#if defined(__wasi__) || defined(__EMSCRIPTEN__)
++#   define FIXME 1
++#else
++#   define FIXME 0
++#endif
++
++#define PGL_MAIN
++#define PGL_INITDB_MAIN
++#define REPL 0
++// #define PGDEBUG_STARTUP
++
++// MEMFS files for os pipe simulation
++#define IDB_PIPE_BOOT "/tmp/initdb.boot.txt"
++#define IDB_PIPE_SINGLE "/tmp/initdb.single.txt"
++
++#include "pgl_os.h"
++
++// ----------------------- pglite ----------------------------
++#include "postgres.h"
++#include "utils/memutils.h"
++#include "utils/pg_locale.h"
++#include "tcop/tcopprot.h"
++
++#include <unistd.h>             /* chdir */
++#include <sys/stat.h>           /* mkdir */
++
++#if defined(__EMSCRIPTEN__)
++#include <emscripten.h>
++#endif
++
++// globals
++
++
++
++
++int g_argc;
++char **g_argv;
++extern char **environ;
++
++volatile char *PREFIX;
++volatile char *PGDATA;
++volatile char *PGUSER;
++
++const char *progname;
++
++volatile bool is_node = true;
++volatile bool is_embed = false;
++volatile int pgl_idb_status;
++
++// now backend start manually after initdb.
++// TODO: log sync start failures and ask to repair/clean up db.
++volatile int async_restart = 1;
++
++#define IDB_OK  0b11111110
++#define IDB_FAILED  0b0001
++#define IDB_CALLED  0b0010
++#define IDB_HASDB   0b0100
++#define IDB_HASUSER 0b1000
++
++
++#define WASM_PGDATA WASM_PREFIX "/base"
++
++extern bool IsPostmasterEnvironment;
++
++#define help(name)
++
++#define BREAKV(x) { printf("BREAKV : %d\n",__LINE__);return x; }
++#define BREAK { printf("BREAK : %d\n",__LINE__);return; }
++
++
++extern int pgl_initdb_main(void);
++
++
++// PostgresSingleUserMain / PostgresMain
++
++#include "miscadmin.h"
++#include "access/xlog.h"
++#include "bootstrap/bootstrap.h"
++#include "storage/ipc.h"
++#include "storage/proc.h"
++#include "utils/timestamp.h"
++#include "utils/guc.h"
++#include "pgstat.h"
++#include "replication/walsender.h"
++#include "libpq/pqformat.h"
++
++
++volatile bool send_ready_for_query = true;
++volatile bool idle_in_transaction_timeout_enabled = false;
++volatile bool idle_session_timeout_enabled = false;
++
++#include "../backend/tcop/postgres.c"
++
++#include "pgl_mains.c"
++
++#include "pgl_stubs.h"
++
++#include "pgl_tools.h"
++
++#include "pgl_initdb.c"
++
++// interactive_one, heart of the async loop.
++#include "./interactive_one.c"
++
++static void
++main_pre(int argc, char *argv[]) {
++    char key[256];
++    int i = 0;
++// extra env is always after normal args
++    PDEBUG("# ============= extra argv dump ==================\n");
++    {
++        for (; i < argc; i++) {
++            const char *kv = argv[i];
++            for (int sk = 0; sk < strlen(kv); sk++)
++                if (kv[sk] == '=')
++                    goto extra_env;
++#if PGDEBUG
++            printf("arg[%d]: %s\n", i, kv);
++#endif
++        }
++    }
++  extra_env:;
++    PDEBUG("\n# ============= arg->env dump ==================\n");
++    {
++        for (; i < argc; i++) {
++            const char *kv = argv[i];
++            for (int sk = 0; sk < strlen(kv); sk++) {
++                if (sk > 255) {
++                    puts("buffer overrun on extra env at:");
++                    puts(kv);
++                    continue;
++                }
++                if (kv[sk] == '=') {
++                    memcpy(key, kv, sk);
++                    key[sk] = 0;
++#if PGDEBUG
++                    printf("%s='%s'\n", &(key[0]), &(kv[sk + 1]));
++#endif
++                    setenv(key, &kv[sk + 1], 1);
++                }
++            }
++        }
++    }
++
++    // get default or set default if not set
++    PREFIX = setdefault("PREFIX", WASM_PREFIX);
++    argv[0] = strcat_alloc(PREFIX, "/bin/postgres");
++
++
++
++#if defined(__EMSCRIPTEN__) && !defined(PGLITE_NET_HOST)
++    EM_ASM( {
++           Module.is_worker = (typeof WorkerGlobalScope !== 'undefined') && self instanceof WorkerGlobalScope;
++           Module.FD_BUFFER_MAX = $0; Module.emscripten_copy_to = console.warn;} // tdrz: what is FD_BUFFER_MAX?
++           , (12 * 1024 * 1024));  /* ( global mem start / num fd max ) */ 
++
++    if (is_node) {
++        setenv("ENVIRONMENT", "node", 1);
++        EM_ASM( {
++#    if defined(PGDEBUG_STARTUP)
++               console.warn("prerun(C-node) worker=", Module.is_worker);
++#    endif
++               Module['postMessage'] = function custom_postMessage(event) {
++               console.log("# pg_main_emsdk.c:544: onCustomMessage:", event);};}
++        );
++
++    } else {
++        setenv("ENVIRONMENT", "web", 1);
++#    if defined(PGDEBUG_STARTUP)
++        EM_ASM( {
++               console.warn("prerun(C-web) worker=", Module.is_worker);}
++        );
++#    endif
++    }
++// *INDENT-OFF*
++    EM_ASM({
++        if (Module.is_worker) {
++#if defined(PGDEBUG_STARTUP)
++            console.log("Main: running in a worker, setting onCustomMessage");
++#endif
++            function onCustomMessage(event) {
++                console.log("onCustomMessage:", event);
++            };
++            Module['onCustomMessage'] = onCustomMessage;
++        } else {
++#if defined(PGDEBUG_STARTUP)
++            console.log("Running in main thread, faking onCustomMessage");
++#endif
++            Module['postMessage'] = function custom_postMessage(event) {
++                switch (event.type) {
++                    case "raw" :  {
++                        //stringToUTF8( event.data, shm_rawinput, Module.FD_BUFFER_MAX);
++                        break;
++                    }
++
++                    case "stdin" :  {
++                        stringToUTF8( event.data, 1, Module.FD_BUFFER_MAX);
++                        break;
++                    }
++                    case "rcon" :  {
++                        //stringToUTF8( event.data, shm_rcon, Module.FD_BUFFER_MAX);
++                        break;
++                    }
++                    default : console.warn("custom_postMessage?", event);
++                }
++            };
++            //if (!window.vm)
++              //  window.vm = Module;
++        };
++    });
++// *INDENT-ON*
++#endif // __EMSCRIPTEN__
++    chdir("/");
++    mkdirp("/tmp");
++    mkdirp(PREFIX);
++
++    // postgres does not know where to find the server configuration file.
++    // also we store the fake locale file there.
++    // postgres.js:1605 You must specify the --config-file or -D invocation option or set the PGDATA environment variable.
++
++    /* enforce ? */
++    setenv("PGSYSCONFDIR", PREFIX, 1);
++    setenv("PGCLIENTENCODING", "UTF8", 1);
++
++    // default now is no repl loop
++    setenv("REPL", "N", 0);
++
++/*
++ * we cannot run "locale -a" either from web or node. the file getenv("PGSYSCONFDIR") / "locale"
++ * serves as popen output
++ */
++    setenv("LC_CTYPE", "en_US.UTF-8", 1);
++
++    /* defaults */
++
++    setenv("TZ", "UTC", 0);
++    setenv("PGTZ", "UTC", 0);
++    setenv("PGDATABASE", "template1", 0);
++    setenv("PG_COLOR", "always", 0);
++
++
++    /* defaults with possible user setup */
++    PGUSER = setdefault("PGUSER", WASM_USERNAME);
++
++    /* temp override for inidb */
++    setenv("PGUSER", WASM_USERNAME, 1);
++
++    strconcat(tmpstr, PREFIX, "/base");
++    PGDATA = setdefault("PGDATA", tmpstr);
++
++
++#if PGDEBUG
++    puts("# ============= env dump ==================");
++    for (char **env = environ; *env != 0; env++) {
++        char *drefp = *env;
++        printf("# %s\n", drefp);
++    }
++    puts("# =========================================");
++#endif
++}                               // main_pre
++
++
++
++void
++main_post() {
++    PDEBUG("# 280: main_post()");
++    /*
++     * Fire up essential subsystems: error and memory management
++     *
++     * Code after this point is allowed to use elog/ereport, though
++     * localization of messages may not work right away, and messages won't go
++     * anywhere but stderr until GUC settings get loaded.
++     */
++    MemoryContextInit();
++
++    /*
++     * Set up locale information
++     */
++    set_pglocale_pgservice(g_argv[0], PG_TEXTDOMAIN("postgres"));
++
++    /*
++     * In the postmaster, absorb the environment values for LC_COLLATE and
++     * LC_CTYPE.  Individual backends will change these later to settings
++     * taken from pg_database, but the postmaster cannot do that.  If we leave
++     * these set to "C" then message localization might not work well in the
++     * postmaster.
++     */
++    init_locale("LC_COLLATE", LC_COLLATE, "");
++    init_locale("LC_CTYPE", LC_CTYPE, "");
++
++    /*
++     * LC_MESSAGES will get set later during GUC option processing, but we set
++     * it here to allow startup error messages to be localized.
++     */
++#ifdef LC_MESSAGES
++    init_locale("LC_MESSAGES", LC_MESSAGES, "");
++#endif
++
++    /*
++     * We keep these set to "C" always, except transiently in pg_locale.c; see
++     * that file for explanations.
++     */
++    init_locale("LC_MONETARY", LC_MONETARY, "C");
++    init_locale("LC_NUMERIC", LC_NUMERIC, "C");
++    init_locale("LC_TIME", LC_TIME, "C");
++
++    /*
++     * Now that we have absorbed as much as we wish to from the locale
++     * environment, remove any LC_ALL setting, so that the environment
++     * variables installed by pg_perm_setlocale have force.
++     */
++    unsetenv("LC_ALL");
++}                               // main_post
++
++
++__attribute__ ((export_name("pgl_backend")))
++     void pgl_backend() {
++#if PGDEBUG
++    print_bits(sizeof(pgl_idb_status), &pgl_idb_status);
++#endif
++    if (!(pgl_idb_status & IDB_CALLED)) {
++        puts("# 336: initdb must be called before starting/resuming backend");
++        //abort();
++    }
++
++    if (async_restart) {
++// old 487
++
++#if PGDEBUG
++        fprintf(stdout, "\n\n\n\n"
++                "=========================== BACKEND ====================================\n"
++                "# 346: FIXME: restarting in single mode after initdb with user '%s' instead of %s\n", PGUSER, getenv("PGUSER"));
++        // main_post();
++#endif
++        setenv("PGUSER", PGUSER, 1);
++        char *single_argv[] = {
++            WASM_PREFIX "/bin/postgres",
++            "--single",
++            "-d", "1",
++            "-B", "16", "-S", "512", "-f", "siobtnmh",
++            "-D", PGDATA,
++            "-F", "-O", "-j",
++            WASM_PGOPTS,
++            "template1",
++            NULL
++        };
++        int single_argc = sizeof(single_argv) / sizeof(char *) - 1;
++        optind = 1;
++        RePostgresSingleUserMain(single_argc, single_argv, PGUSER);
++//        AsyncPostgresSingleUserMain(single_argc, single_argv, PGUSER, async_restart);
++        PDEBUG("# 365: initdb faking shutdown to complete WAL/OID states in single mode");
++
++        goto backend_started;
++
++    }
++
++    main_post();
++
++    char *single_argv[] = {
++        g_argv[0],
++        "--single",
++        "-d", "1",
++        "-B", "16", "-S", "512", "-f", "siobtnmh",
++        "-D", PGDATA,
++        "-F", "-O", "-j",
++        WASM_PGOPTS,
++        getenv("PGDATABASE"),
++        NULL
++    };
++    int single_argc = sizeof(single_argv) / sizeof(char *) - 1;
++    optind = 1;
++#if PGDEBUG
++    fprintf(stdout, "\n\n\n# 387: resuming db with user '%s' instead of %s\n", PGUSER, getenv("PGUSER"));
++#endif
++    setenv("PGUSER", PGUSER, 1);
++
++
++
++    AsyncPostgresSingleUserMain(single_argc, single_argv, PGUSER, async_restart);
++
++
++  backend_started:;
++    IsPostmasterEnvironment = true;
++    if (TransamVariables->nextOid < ((Oid) FirstNormalObjectId)) {
++        /* IsPostmasterEnvironment is now true
++           these will be executed when required in varsup.c/GetNewObjectId
++           TransamVariables->nextOid = FirstNormalObjectId;
++           TransamVariables->oidCount = 0;
++         */
++#if PGDEBUG
++        puts("# 403: initdb done, oid base too low but OID range will be set because IsPostmasterEnvironment");
++#endif
++    }
++     }
++
++#if defined(__EMSCRIPTEN__)
++     EMSCRIPTEN_KEEPALIVE
++#else
++     __attribute__ ((export_name("pgl_initdb")))
++#endif
++     int pgl_initdb() {
++    PDEBUG("# 412: pg_initdb()");
++    optind = 1;
++    pgl_idb_status |= IDB_FAILED;
++
++    if (!chdir(PGDATA)) {
++        if (access("PG_VERSION", F_OK) == 0) {
++            chdir("/");
++
++            pgl_idb_status |= IDB_HASDB;
++
++            /* assume auth success for now */
++            pgl_idb_status |= IDB_HASUSER;
++#if PGDEBUG
++            fprintf(stdout, "# 427: pg_initdb: db exists at : %s TODO: test for db name : %s \n", PGDATA, getenv("PGDATABASE"));
++#endif // PGDEBUG
++
++            async_restart = 0;
++            goto initdb_done;
++        }
++        chdir("/");
++#if PGDEBUG
++        fprintf(stderr, "# 435: pg_initdb no db found at : %s\n", PGDATA);
++#endif // PGDEBUG
++    } else {
++#if PGDEBUG
++        fprintf(stderr, "# 439: pg_initdb db folder not found at : %s\n", PGDATA);
++#endif // PGDEBUG
++    }
++
++    int initdb_rc = pgl_initdb_main();
++
++#if PGDEBUG
++    fprintf(stderr, "\n\n# 444: " __FILE__ "pgl_initdb_main = %d\n", initdb_rc);
++#endif // PGDEBUG
++    PDEBUG("# 448:" __FILE__);
++    /* save stdin and use previous initdb output to feed boot mode */
++    int saved_stdin = dup(STDIN_FILENO);
++    {
++        PDEBUG("# 450: restarting in boot mode for initdb");
++        freopen(IDB_PIPE_BOOT, "r", stdin);
++
++        char *boot_argv[] = {
++            g_argv[0],
++            "--boot",
++            "-D", PGDATA,
++            "-d", "3",
++            WASM_PGOPTS,
++            "-X", "1048576",
++            "-k",
++            NULL
++        };
++        int boot_argc = sizeof(boot_argv) / sizeof(char *) - 1;
++        if (!initdb_data_checksums)
++            boot_argv[--boot_argc] = NULL;
++
++        set_pglocale_pgservice(boot_argv[0], PG_TEXTDOMAIN("initdb"));
++
++        optind = 1;
++        BootstrapModeMain(boot_argc, boot_argv, false);
++        fclose(stdin);
++#if PGDEBUG
++        puts("BOOT FILE:");
++        puts(IDB_PIPE_BOOT);
++#else
++        remove(IDB_PIPE_BOOT);
++#endif
++        // tdrz: I've commented this out!!!
++        // stdin = fdopen(saved_stdin, "r");
++
++        PDEBUG("# 479: initdb faking shutdown to complete WAL/OID states");
++        pg_proc_exit(66);
++    }
++
++    /* use previous initdb output to feed single mode */
++
++    /* or resume a previous db */
++    //IsPostmasterEnvironment = true;
++    if (TransamVariables->nextOid < ((Oid) FirstNormalObjectId)) {
++#if PGDEBUG
++        puts("# 482: warning oid base too low, will need to set OID range after initdb(bootstrap/single)");
++#endif
++    }
++/*
++    {
++#if PGDEBUG
++        fprintf(stdout, "\n\n\n# 483: restarting in single mode for initdb with user '%s' instead of %s\n", getenv("PGUSER"), PGUSER);
++#endif
++        char *single_argv[] = {
++            WASM_PREFIX "/bin/postgres",
++            "--single",
++            "-d", "1", "-B", "16", "-S", "512", "-f", "siobtnmh",
++            "-D", PGDATA,
++            "-F", "-O", "-j",
++            WASM_PGOPTS,
++            "template1",
++            NULL
++        };
++        int single_argc = sizeof(single_argv) / sizeof(char*) - 1;
++        optind = 1;
++        RePostgresSingleUserMain(single_argc, single_argv, WASM_USERNAME);
++PDEBUG("# 498: initdb faking shutdown to complete WAL/OID states in single mode");
++        async_restart = 1;
++    }
++*/
++    async_restart = 1;
++  initdb_done:;
++    pgl_idb_status |= IDB_CALLED;
++
++    if (optind > 0) {
++        /* RESET getopt */
++        optind = 1;
++        /* we did not fail, clear the default failed state */
++        pgl_idb_status &= IDB_OK;
++    } else {
++        PDEBUG("# 524: exiting on initdb-single error");
++        // TODO raise js exception
++    }
++    return pgl_idb_status;
++}                          // pgl_initdb
++
++
++
++/*
++    PGDATESTYLE
++    TZ
++    PG_SHMEM_ADDR
++
++    PGCTLTIMEOUT
++    PG_TEST_USE_UNIX_SOCKETS
++    INITDB_TEMPLATE
++    PSQL_HISTORY
++    TMPDIR
++    PGOPTIONS
++*/
++
++// __attribute__((export_name("main")))
++ int main(int argc, char **argv) {
++     int exit_code = 0;
++     main_pre(argc, argv);
++#if PGDEBUG
++     printf("# 550: argv0 (%s) PGUSER=%s PGDATA=%s\n PGDATABASE=%s REPL=%s\n",
++            argv[0], PGUSER, PGDATA, getenv("PGDATABASE"), getenv("REPL"));
++#endif
++    progname = get_progname(argv[0]);
++    g_argv = argv;
++    g_argc = argc;
++    is_embed = true;
++
++    emscripten_force_exit(exit_code);
++    return exit_code;
++}
+diff --git a/pglite-wasm/pg_proto.c b/pglite-wasm/pg_proto.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ba14a846e5db0f50e6d65801348fceb19cc3488
+--- /dev/null
++++ b/pglite-wasm/pg_proto.c
+@@ -0,0 +1,342 @@
++/*
++ * this file is used by both interactive_file ( initdb boot/single )
++ * and interactive_one()
++ *
++ */
++    switch (firstchar)
++    {
++	    case 'Q':			/* PqMsg_Query : simple query */
++		    {
++			    const char *query_string;
++
++			    /* Set statement_timestamp() */
++			    SetCurrentStatementStartTimestamp();
++
++			    query_string = pq_getmsgstring(&input_message);
++			    pq_getmsgend(&input_message);
++
++			    if (am_walsender) {
++				    if (!exec_replication_command(query_string))
++					    exec_simple_query(query_string);
++			    } else
++				    exec_simple_query(query_string);
++
++                // valgrind_report_error_query(query_string);
++
++			    send_ready_for_query = true;
++		    }
++		    break;
++
++	    case 'P':			/* PqMsg_Parse : exec_parse_message */
++		    {
++			    const char *stmt_name;
++			    const char *query_string;
++			    int			numParams;
++			    Oid		   *paramTypes = NULL;
++
++			    forbidden_in_wal_sender(firstchar);
++
++			    /* Set statement_timestamp() */
++			    SetCurrentStatementStartTimestamp();
++
++			    stmt_name = pq_getmsgstring(&input_message);
++			    query_string = pq_getmsgstring(&input_message);
++			    numParams = pq_getmsgint(&input_message, 2);
++
++			    if (numParams > 0) {
++				    paramTypes = palloc_array(Oid, numParams);
++				    for (int i = 0; i < numParams; i++)
++					    paramTypes[i] = pq_getmsgint(&input_message, 4);
++			    }
++
++			    pq_getmsgend(&input_message);
++
++			    exec_parse_message(query_string, stmt_name,
++							       paramTypes, numParams);
++			    //valgrind_report_error_query(query_string);
++		    }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++send_ready_for_query = false;
++#endif
++#pragma warning "-------------------- /TEST ------------------"
++
++		    break;
++
++	    case 'B': 			/* PqMsg_Bind : exec_bind_message */
++            {
++		        forbidden_in_wal_sender(firstchar);
++
++		        /* Set statement_timestamp() */
++		        SetCurrentStatementStartTimestamp();
++
++		        /*
++		         * this message is complex enough that it seems best to put
++		         * the field extraction out-of-line
++		         */
++		        exec_bind_message(&input_message);
++
++		        /* exec_bind_message does valgrind_report_error_query */
++            }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++if (send_ready_for_query)
++    send_ready_for_query = !pipelining;
++#endif
++#pragma warning "-------------------- /TEST ------------------"
++
++		    break;
++
++	    case 'E':			/* PqMsg_Execute : execute */
++		    {
++			    const char *portal_name;
++			    int			max_rows;
++PDEBUG("# 82: exec_execute_message");
++			    forbidden_in_wal_sender(firstchar);
++
++			    /* Set statement_timestamp() */
++			    SetCurrentStatementStartTimestamp();
++
++			    portal_name = pq_getmsgstring(&input_message);
++			    max_rows = pq_getmsgint(&input_message, 4);
++			    pq_getmsgend(&input_message);
++
++			    exec_execute_message(portal_name, max_rows);
++
++			    /* exec_execute_message does valgrind_report_error_query */
++		    }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++if (send_ready_for_query)
++    send_ready_for_query = !pipelining;
++#endif
++
++#pragma warning "-------------------- /TEST ------------------"
++
++		    break;
++
++	    case 'F':			/* PqMsg_FunctionCall : fastpath function call */
++            {
++		        forbidden_in_wal_sender(firstchar);
++
++		        /* Set statement_timestamp() */
++		        SetCurrentStatementStartTimestamp();
++
++		        /* Report query to various monitoring facilities. */
++		        pgstat_report_activity(STATE_FASTPATH, NULL);
++		        set_ps_display("<FASTPATH>");
++
++		        /* start an xact for this function invocation */
++		        start_xact_command();
++
++		        /*
++		         * Note: we may at this point be inside an aborted
++		         * transaction.  We can't throw error for that until we've
++		         * finished reading the function-call message, so
++		         * HandleFunctionRequest() must check for it after doing so.
++		         * Be careful not to do anything that assumes we're inside a
++		         * valid transaction here.
++		         */
++
++		        /* switch back to message context */
++		        MemoryContextSwitchTo(MessageContext);
++
++		        HandleFunctionRequest(&input_message);
++
++		        /* commit the function-invocation transaction */
++		        finish_xact_command();
++
++	            // valgrind_report_error_query("fastpath function call");
++
++		        send_ready_for_query = true;
++            }
++		    break;
++
++	    case 'C':			/* PqMsg_Close / PqMsg_CommandComplete : close */
++		    {
++			    int			close_type;
++			    const char *close_target;
++
++			    forbidden_in_wal_sender(firstchar);
++
++			    close_type = pq_getmsgbyte(&input_message);
++			    close_target = pq_getmsgstring(&input_message);
++			    pq_getmsgend(&input_message);
++
++			    switch (close_type) {
++
++				    case 'S':
++					    if (close_target[0] != '\0')
++						    DropPreparedStatement(close_target, false);
++					    else
++					    {
++						    /* special-case the unnamed statement */
++						    drop_unnamed_stmt();
++					    }
++					    break;
++
++				    case 'P':
++					    {
++						    Portal		portal;
++
++						    portal = GetPortalByName(close_target);
++						    if (PortalIsValid(portal))
++							    PortalDrop(portal, false);
++					    }
++					    break;
++
++				    default:
++					    ereport(ERROR,
++							    (errcode(ERRCODE_PROTOCOL_VIOLATION),
++							     errmsg("invalid CLOSE message subtype %d",
++									    close_type)));
++					    break;
++			    }
++
++			    if (whereToSendOutput == DestRemote)
++				    pq_putemptymessage('3');	/* PqMsg_CloseComplete : CloseComplete */
++
++			    //valgrind_report_error_query("CLOSE message");
++		    }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++if (send_ready_for_query)
++    send_ready_for_query = !pipelining;
++#endif
++
++#pragma warning "-------------------- /TEST ------------------"
++		    break;
++
++	    case 'D':			/* PqMsg_Describe : describe */
++		    {
++			    int			describe_type;
++			    const char *describe_target;
++PDEBUG("# 187: exec_describe_ statement/portal");
++			    forbidden_in_wal_sender(firstchar);
++
++			    /* Set statement_timestamp() (needed for xact) */
++			    SetCurrentStatementStartTimestamp();
++
++			    describe_type = pq_getmsgbyte(&input_message);
++			    describe_target = pq_getmsgstring(&input_message);
++			    pq_getmsgend(&input_message);
++
++			    switch (describe_type) {
++				    case 'S':
++					    exec_describe_statement_message(describe_target);
++					    break;
++				    case 'P':
++					    exec_describe_portal_message(describe_target);
++					    break;
++				    default:
++					    ereport(ERROR,
++							    (errcode(ERRCODE_PROTOCOL_VIOLATION),
++							     errmsg("invalid DESCRIBE message subtype %d",
++									    describe_type)));
++					    break;
++			    }
++
++			    // valgrind_report_error_query("DESCRIBE message");
++		    }
++#pragma warning "-------------------- TEST ------------------"
++#if defined(PGL_LOOP)
++if (send_ready_for_query)
++    send_ready_for_query = !pipelining;
++#endif
++#pragma warning "-------------------- /TEST ------------------"
++
++		    break;
++
++	    case 'H':			/* PqMsg_Flush : flush */
++            {
++		        pq_getmsgend(&input_message);
++		        if (whereToSendOutput == DestRemote)
++			        pq_flush();
++            }
++		    break;
++
++	    case 'S':			/* PqMsg_Sync : sync */
++            {
++		        pq_getmsgend(&input_message);
++				/*
++				 * If pipelining was used, we may be in an implicit
++				 * transaction block. Close it before calling
++				 * finish_xact_command.
++				 */
++PDEBUG("# 259: EndImplicitTransactionBlock: pending");
++                EndImplicitTransactionBlock();
++		        finish_xact_command();
++		        //valgrind_report_error_query("SYNC message");
++    		    send_ready_for_query = true;
++            }
++#if defined(PGL_LOOP)
++if (notifyInterruptPending) {
++    PDEBUG("# 267: EndImplicitTransactionBlock: NOTIFICATION");
++} else {
++    PDEBUG("# 269: EndImplicitTransactionBlock: ok");
++}
++#endif
++		    break;
++
++		    /*
++		     * 'X' means that the frontend is closing down the socket. EOF
++		     * means unexpected loss of frontend connection. Either way,
++		     * perform normal shutdown.
++		     */
++	    case EOF:
++
++		    /* for the cumulative statistics system */
++		    pgStatSessionEndCause = DISCONNECT_CLIENT_EOF;
++
++		    /* FALLTHROUGH */
++
++	    case 'X':
++
++		    /*
++		     * Reset whereToSendOutput to prevent ereport from attempting
++		     * to send any more messages to client.
++		     */
++
++		    if (whereToSendOutput == DestRemote)
++			    whereToSendOutput = DestNone;
++
++		    /*
++		     * NOTE: if you are tempted to add more code here, DON'T!
++		     * Whatever you had in mind to do should be set up as an
++		     * on_proc_exit or on_shmem_exit callback, instead. Otherwise
++		     * it will fail to be called during other backend-shutdown
++		     * scenarios.
++		     */
++if (sf_connected) {
++    sf_connected--;
++} else {
++    PDEBUG("ERROR: more exits than connections");
++}
++PDEBUG("# 251:proc_exit/skip and repl stop"); //proc_exit(0);
++            ignore_till_sync = false;
++            send_ready_for_query = false;
++
++#if defined(PGL_LOOP)
++            pipelining = false ;
++    goto wire_flush; // take shortcut
++#endif
++            break;
++
++	    case 'd':			/* copy data */
++	    case 'c':			/* copy done */
++	    case 'f':			/* copy fail */
++
++		    /*
++		     * Accept but ignore these messages, per protocol spec; we
++		     * probably got here because a COPY failed, and the frontend
++		     * is still sending data.
++		     */
++		    break;
++
++	    default:
++		    ereport(FATAL,
++				    (errcode(ERRCODE_PROTOCOL_VIOLATION),
++				     errmsg("invalid frontend message type %d",
++						    firstchar)));
++    } // end switch
++
+diff --git a/pglite-wasm/pgl_initdb.c b/pglite-wasm/pgl_initdb.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..eab516df76fe034eb6ef988ea4234bf54ffd3172
+--- /dev/null
++++ b/pglite-wasm/pgl_initdb.c
+@@ -0,0 +1,57 @@
++#pragma once
++
++#include <stdio.h> // FILE+fprintf
++#ifndef PGL_INITDB_MAIN
++#define PGL_INITDB_MAIN
++#endif
++
++/*
++ * and now popen will return predefined slot from a file list
++ * as file handle in initdb.c
++ */
++
++
++
++/*
++ * popen is routed via pg_popen to stderr or a IDB_PIPE_* file
++ * link a pclose replacement when we are in exec.c ( PG_EXEC defined )
++ */
++
++extern FILE * pgl_popen(const char *command, const char *type);
++#define popen(command, mode) pgl_popen(command, mode)
++// #define popen_check(command, mode) pgl_popen(command, mode)
++
++extern int pgl_pclose(FILE *stream);
++#define pclose(stream) pgl_pclose(stream)
++#define pclose_check(stream) pgl_pclose(stream)
++
++
++int
++pg_chmod(const char * path, int mode_t) {
++    return 0;
++}
++
++#ifdef FRONTEND
++#undef FRONTEND
++#endif
++
++#define FRONTEND
++#   include "common/logging.c"
++#undef FRONTEND
++
++
++#include "interfaces/libpq/pqexpbuffer.c"
++
++#define sync_pgdata(...)
++#define icu_language_tag(loc_str) icu_language_tag_idb(loc_str)
++#define icu_validate_locale(loc_str) icu_validate_locale_idb(loc_str)
++#define data_checksums initdb_data_checksums
++#define quote_all_identifiers initdb_quote_all_identifiers
++#define SplitGUCList initdb_SplitGUCList
++
++#include "bin/initdb/initdb.c"
++
++#undef SplitGUCList
++#undef quote_all_identifiers
++#undef data_checksums
++
+diff --git a/pglite-wasm/pgl_mains.c b/pglite-wasm/pgl_mains.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca969cb800e13fc5d61e31faf3bded942544d71e
+--- /dev/null
++++ b/pglite-wasm/pgl_mains.c
+@@ -0,0 +1,443 @@
++#include <setjmp.h>
++
++volatile int sf_connected = 0;
++FILE * single_mode_feed = NULL;
++volatile bool inloop = false;
++volatile sigjmp_buf local_sigjmp_buf;
++bool repl = false;
++
++__attribute__((export_name("pgl_shutdown")))
++void
++pg_shutdown() {
++    PDEBUG("# 11:" __FILE__": pg_shutdown");
++    proc_exit(66);
++}
++
++__attribute__((export_name("pgl_closed")))
++int
++pgl_closed() {
++    if (sf_connected>0)
++        return 1;
++    return 0;
++}
++
++#if FIXME
++extern bool startswith(const char *str, const char *prefix);
++#endif
++
++void
++interactive_file() {
++	int			firstchar = 0;
++	int			c = 0;				/* character read from getc() */
++	StringInfoData input_message;
++	StringInfoData *inBuf;
++    FILE *stream ;
++    int sql_line=1;
++    bool sql_skip = false;
++	/*
++	 * At top of loop, reset extended-query-message flag, so that any
++	 * errors encountered in "idle" state don't provoke skip.
++	 */
++	doing_extended_query_message = false;
++
++	/*
++	 * Release storage left over from prior query cycle, and create a new
++	 * query input buffer in the cleared MessageContext.
++	 */
++	MemoryContextSwitchTo(MessageContext);
++	MemoryContextReset(MessageContext);
++
++	initStringInfo(&input_message);
++    inBuf = &input_message;
++	DoingCommandRead = true;
++
++    stream = single_mode_feed;
++
++    while (c!=EOF) {
++    	resetStringInfo(inBuf);
++	    while ((c = getc(stream)) != EOF) {
++		    if (c == '\n')
++		    {
++                sql_line++;
++			    if (UseSemiNewlineNewline)
++			    {
++				    /*
++				        * In -j mode, semicolon followed by two newlines ends the
++				        * command; otherwise treat newline as regular character.
++				        */
++				    if (inBuf->len > 1 &&
++					    inBuf->data[inBuf->len - 1] == '\n' &&
++					    inBuf->data[inBuf->len - 2] == ';')
++				    {
++					    /* might as well drop the second newline */
++					    break;
++				    }
++			    }
++			    else
++			    {
++				    /*
++				        * In plain mode, newline ends the command unless preceded by
++				        * backslash.
++				        */
++				    if (inBuf->len > 0 &&
++					    inBuf->data[inBuf->len - 1] == '\\')
++				    {
++					    /* discard backslash from inBuf */
++					    inBuf->data[--inBuf->len] = '\0';
++					    /* discard newline too */
++					    continue;
++				    }
++				    else
++				    {
++					    /* keep the newline character, but end the command */
++					    appendStringInfoChar(inBuf, '\n');
++					    break;
++				    }
++			    }
++		    }
++
++		    /* Not newline, or newline treated as regular character */
++		    appendStringInfoChar(inBuf, (char) c);
++        }
++
++
++        if (c == EOF && inBuf->len == 0)
++            return;
++
++        /* Add '\0' to make it look the same as message case. */
++        appendStringInfoChar(inBuf, (char) '\0');
++        firstchar = 'Q';
++#if FIXME
++#warning "FIXME: REVOKE ALL ON pg_largeobject FROM PUBLIC;"
++#warning "FIXME: REVOKE CREATE,TEMPORARY ON DATABASE template1 FROM public;"
++    sql_skip |= startswith(inBuf->data , "REVOKE ALL ON pg_largeobject FROM PUBLIC;");
++    sql_skip |= startswith(inBuf->data , "REVOKE CREATE,TEMPORARY ON DATABASE template1 FROM public;");
++    if (sql_skip) {
++        fprintf(stdout, "# 106: SKIPPED: %d: %s\n", sql_line, inBuf->data);
++        sql_skip = false;
++        continue;
++    } else {
++        // fprintf(stderr, "%d: %s\n", sql_line, inBuf->data);
++    }
++#endif
++// ???
++        if (ignore_till_sync && firstchar != EOF)
++            continue;
++
++        #include "pg_proto.c"
++    }
++    PDEBUG("# 115: interactive_file: end");
++}
++
++void
++RePostgresSingleUserMain(int single_argc, char *single_argv[], const char *username)
++{
++#if PGDEBUG
++printf("# 123: RePostgresSingleUserMain progname=%s for %s feed=%s\n", progname, single_argv[0], IDB_PIPE_SINGLE);
++#endif
++    single_mode_feed = fopen(IDB_PIPE_SINGLE, "r");
++
++    // should be template1.
++    const char *dbname = NULL;
++
++
++    /* Parse command-line options. */
++    process_postgres_switches(single_argc, single_argv, PGC_POSTMASTER, &dbname);
++#if PGDEBUG
++printf("# 134: dbname=%s\n", dbname);
++#endif
++    LocalProcessControlFile(false);
++
++    process_shared_preload_libraries();
++
++//	                InitializeMaxBackends();
++
++// ? IgnoreSystemIndexes = true;
++IgnoreSystemIndexes = false;
++    process_shmem_requests();
++
++    InitializeShmemGUCs();
++
++    InitializeWalConsistencyChecking();
++
++    PgStartTime = GetCurrentTimestamp();
++
++    SetProcessingMode(InitProcessing);
++PDEBUG("# 153: Re-InitPostgres");
++if (am_walsender)
++    PDEBUG("# 155: am_walsender == true");
++//      BaseInit();
++
++    InitPostgres(dbname, InvalidOid,	/* database to connect to */
++                 username, InvalidOid,	/* role to connect as */
++                 (!am_walsender) ? INIT_PG_LOAD_SESSION_LIBS : 0,
++                 NULL);			/* no out_dbname */
++
++PDEBUG("# 164:" __FILE__);
++
++    SetProcessingMode(NormalProcessing);
++
++    BeginReportingGUCOptions();
++
++    if (IsUnderPostmaster && Log_disconnections)
++        on_proc_exit(log_disconnections, 0);
++
++    pgstat_report_connect(MyDatabaseId);
++
++    /* Perform initialization specific to a WAL sender process. */
++    if (am_walsender)
++        InitWalSender();
++
++#if PGDEBUG
++    whereToSendOutput = DestDebug;
++#endif
++
++    if (whereToSendOutput == DestDebug)
++        printf("\nPostgreSQL stand-alone backend %s\n", PG_VERSION);
++
++    /*
++     * Create the memory context we will use in the main loop.
++     *
++     * MessageContext is reset once per iteration of the main loop, ie, upon
++     * completion of processing of each command message from the client.
++     */
++    MessageContext = AllocSetContextCreate(TopMemoryContext,
++						                   "MessageContext",
++						                   ALLOCSET_DEFAULT_SIZES);
++
++    /*
++     * Create memory context and buffer used for RowDescription messages. As
++     * SendRowDescriptionMessage(), via exec_describe_statement_message(), is
++     * frequently executed for ever single statement, we don't want to
++     * allocate a separate buffer every time.
++     */
++    row_description_context = AllocSetContextCreate(TopMemoryContext,
++									                "RowDescriptionContext",
++									                ALLOCSET_DEFAULT_SIZES);
++    MemoryContextSwitchTo(row_description_context);
++    initStringInfo(&row_description_buf);
++    MemoryContextSwitchTo(TopMemoryContext);
++
++#   define INITDB_SINGLE
++#   include "pgl_sjlj.c"
++#   undef INITDB_SINGLE
++
++    if (!ignore_till_sync)
++        send_ready_for_query = true;	/* initially, or after error */
++/*
++    if (!inloop) {
++        inloop = true;
++        PDEBUG("# 335: REPL(initdb-single):Begin " __FILE__ );
++
++        while (repl) { interactive_file(); }
++    } else {
++        // signal error
++        optind = -1;
++    }
++*/
++
++  interactive_file();
++  fclose(single_mode_feed);
++  single_mode_feed = NULL;
++
++/*
++    while (repl) { interactive_file(); }
++    PDEBUG("# 240: REPL:End Raising a 'RuntimeError Exception' to halt program NOW");
++    {
++        void (*npe)() = NULL;
++        npe();
++    }
++    // unreachable.
++*/
++
++    PDEBUG("# 248: no line-repl requested, exiting and keeping runtime alive");
++}
++
++
++
++
++void
++AsyncPostgresSingleUserMain(int argc, char *argv[], const char *username, int async_restart)
++{
++	const char *dbname = NULL;
++PDEBUG("# 254:"__FILE__);
++
++// if (!async_restart)	/* Initialize startup process environment. */
++	InitStandaloneProcess(argv[0]);
++PDEBUG("# 254:"__FILE__);
++// if (!async_restart) /* Set default values for command-line options.	 */
++	InitializeGUCOptions();
++PDEBUG("# 257:"__FILE__);
++// if (!async_restart)	/* Parse command-line options. */
++	process_postgres_switches(argc, argv, PGC_POSTMASTER, &dbname);
++
++
++PDEBUG("# 260:"__FILE__);
++	/* Must have gotten a database name, or have a default (the username) */
++	if (dbname == NULL)
++	{
++		dbname = username;
++		if (dbname == NULL)
++			ereport(FATAL,
++					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
++					 errmsg("%s: no database nor user name specified",
++							progname)));
++	}
++
++PDEBUG("# 291:SelectConfigFiles "__FILE__);
++if (async_restart) goto async_db_change;
++	/* Acquire configuration parameters */
++	if (!SelectConfigFiles(userDoption, progname)) {
++        proc_exit(1);
++    }
++PDEBUG("# 278:SelectConfigFiles "__FILE__);
++
++	checkDataDir();
++	ChangeToDataDir();
++
++	/*
++	 * Create lockfile for data directory.
++	 */
++	CreateDataDirLockFile(false);
++
++	/* read control file (error checking and contains config ) */
++	LocalProcessControlFile(false);
++
++	RegisterBuiltinShmemCallbacks();
++
++	/*
++	 * process any libraries that should be preloaded at postmaster start
++	 */
++	process_shared_preload_libraries();
++
++	/* Initialize MaxBackends */
++	InitializeMaxBackends();
++	InitPostmasterChildSlots();
++	InitializeFastPathLocks();
++PDEBUG("# 127"); /* on_shmem_exit stubs call start here */
++	/*
++	 * Give preloaded libraries a chance to request additional shared memory.
++	 */
++	process_shmem_requests();
++	ShmemCallRequestCallbacks();
++
++	/*
++	 * Now that loadable modules have had their chance to request additional
++	 * shared memory, determine the value of any runtime-computed GUCs that
++	 * depend on the amount of shared memory required.
++	 */
++	InitializeShmemGUCs();
++
++	/*
++	 * Now that modules have been loaded, we can process any custom resource
++	 * managers specified in the wal_consistency_checking GUC.
++	 */
++	InitializeWalConsistencyChecking();
++
++	CreateSharedMemoryAndSemaphores();
++
++	/*
++	 * Remember stand-alone backend startup time,roughly at the same point
++	 * during startup that postmaster does so.
++	 */
++	PgStartTime = GetCurrentTimestamp();
++
++	/*
++	 * Create a per-backend PGPROC struct in shared memory. We must do this
++	 * before we can use LWLocks.
++	 */
++	InitProcess();
++
++// main
++	SetProcessingMode(InitProcessing);
++
++	/* Early initialization */
++	BaseInit();
++async_db_change:;
++
++PDEBUG("# 167");
++	/*
++	 * General initialization.
++	 *
++	 * NOTE: if you are tempted to add code in this vicinity, consider putting
++	 * it inside InitPostgres() instead.  In particular, anything that
++	 * involves database access should be there, not here.
++	 */
++	InitPostgres(dbname, InvalidOid,	/* database to connect to */
++				 username, InvalidOid,	/* role to connect as */
++                 (!am_walsender) ? INIT_PG_LOAD_SESSION_LIBS : 0,
++				 NULL);			/* no out_dbname */
++
++	/*
++	 * If the PostmasterContext is still around, recycle the space; we don't
++	 * need it anymore after InitPostgres completes.  Note this does not trash
++	 * *MyProcPort, because ConnCreate() allocated that space with malloc()
++	 * ... else we'd need to copy the Port data first.  Also, subsidiary data
++	 * such as the username isn't lost either; see ProcessStartupPacket().
++	 */
++	if (PostmasterContext)
++	{
++		MemoryContextDelete(PostmasterContext);
++		PostmasterContext = NULL;
++	}
++
++	SetProcessingMode(NormalProcessing);
++
++	/*
++	 * Now all GUC states are fully set up.  Report them to client if
++	 * appropriate.
++	 */
++	BeginReportingGUCOptions();
++
++	/*
++	 * Also set up handler to log session end; we have to wait till now to be
++	 * sure Log_disconnections has its final value.
++	 */
++	if (IsUnderPostmaster && Log_disconnections)
++		on_proc_exit(log_disconnections, 0);
++
++	pgstat_report_connect(MyDatabaseId);
++
++	/* Perform initialization specific to a WAL sender process. */
++	if (am_walsender)
++		InitWalSender();
++
++	/*
++	 * Send this backend's cancellation info to the frontend.
++	 */
++	if (whereToSendOutput == DestRemote)
++	{
++		StringInfoData buf;
++
++		pq_beginmessage(&buf, 'K');
++		pq_sendint32(&buf, (int32) MyProcPid);
++		pq_sendint32(&buf, (int32) MyCancelKey);
++		pq_endmessage(&buf);
++		/* Need not flush since ReadyForQuery will do it. */
++	}
++
++	/* Welcome banner for standalone case */
++	if (whereToSendOutput == DestDebug)
++		printf("\nPostgreSQL stand-alone backend %s\n", PG_VERSION);
++
++	/*
++	 * Create the memory context we will use in the main loop.
++	 *
++	 * MessageContext is reset once per iteration of the main loop, ie, upon
++	 * completion of processing of each command message from the client.
++	 */
++	MessageContext = AllocSetContextCreate(TopMemoryContext, "MessageContext", ALLOCSET_DEFAULT_SIZES);
++
++	/*
++	 * Create memory context and buffer used for RowDescription messages. As
++	 * SendRowDescriptionMessage(), via exec_describe_statement_message(), is
++	 * frequently executed for ever single statement, we don't want to
++	 * allocate a separate buffer every time.
++	 */
++	row_description_context = AllocSetContextCreate(TopMemoryContext, "RowDescriptionContext", ALLOCSET_DEFAULT_SIZES);
++	MemoryContextSwitchTo(row_description_context);
++	initStringInfo(&row_description_buf);
++	MemoryContextSwitchTo(TopMemoryContext);
++} // AsyncPostgresSingleUserMain
++
++
+diff --git a/pglite-wasm/pgl_os.h b/pglite-wasm/pgl_os.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8a30e543e164a815bbc9b95c4bd69be787c8a4a
+--- /dev/null
++++ b/pglite-wasm/pgl_os.h
+@@ -0,0 +1,55 @@
++#pragma once
++
++
++#include <sys/stat.h>
++
++
++#include <stdio.h> // FILE
++
++FILE* IDB_PIPE_FP = NULL;
++int IDB_STAGE = 0;
++
++
++/*
++ * and now popen will return predefined slot from a file list
++ * as file handle in initdb.c
++ */
++
++FILE *pgl_popen(const char *command, const char *type) {
++    if (IDB_STAGE>1) {
++    	fprintf(stderr,"# popen[%s]\n", command);
++    	return stderr;
++    }
++
++    if (!IDB_STAGE) {
++        fprintf(stderr,"# popen[%s] (BOOT)\n", command);
++        IDB_PIPE_FP = fopen( IDB_PIPE_BOOT, "w");
++        IDB_STAGE = 1;
++    } else {
++        fprintf(stderr,"# popen[%s] (SINGLE)\n", command);
++        IDB_PIPE_FP = fopen( IDB_PIPE_SINGLE, "w");
++        IDB_STAGE = 2;
++    }
++
++    return IDB_PIPE_FP;
++}
++
++#define popen(command, mode) pgl_popen(command, mode)
++
++int
++pgl_pclose(FILE *stream) {
++    if (IDB_STAGE==1)
++        fprintf(stderr,"# pg_pclose(%s) 133:" __FILE__ "\n" , IDB_PIPE_BOOT);
++    if (IDB_STAGE==2)
++        fprintf(stderr,"# pg_pclose(%s) 135:" __FILE__ "\n" , IDB_PIPE_SINGLE);
++
++    if (IDB_PIPE_FP) {
++        fflush(IDB_PIPE_FP);
++        fclose(IDB_PIPE_FP);
++        IDB_PIPE_FP = NULL;
++    }
++    return 0;
++}
++
++
++
+diff --git a/pglite-wasm/pgl_sjlj.c b/pglite-wasm/pgl_sjlj.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..56bdde5cf97554a8d6f1e8d357ee36cd5ae7de25
+--- /dev/null
++++ b/pglite-wasm/pgl_sjlj.c
+@@ -0,0 +1,67 @@
++	if (sigsetjmp(local_sigjmp_buf, 1) != 0)
++	{
++#if !defined(INITDB_SINGLE)
++        clear_error();
++#else
++        error_context_stack = NULL;
++        HOLD_INTERRUPTS();
++
++        disable_all_timeouts(false);	// do first to avoid race condition
++        QueryCancelPending = false;
++        idle_in_transaction_timeout_enabled = false;
++        idle_session_timeout_enabled = false;
++        DoingCommandRead = false;
++
++        pq_comm_reset();
++        EmitErrorReport();
++        debug_query_string = NULL;
++
++        AbortCurrentTransaction();
++
++        if (am_walsender)
++            WalSndErrorCleanup();
++
++        PortalErrorCleanup();
++        if (MyReplicationSlot != NULL)
++            ReplicationSlotRelease();
++
++#ifdef PG16
++        ReplicationSlotCleanup();
++#else
++        ReplicationSlotCleanup(false);
++#endif
++
++        MemoryContextSwitchTo(TopMemoryContext);
++        FlushErrorState();
++
++        if (doing_extended_query_message)
++            ignore_till_sync = true;
++
++        xact_started = false;
++
++        if (pq_is_reading_msg())
++            ereport(FATAL,
++	                (errcode(ERRCODE_PROTOCOL_VIOLATION),
++	                 errmsg("terminating connection because protocol synchronization was lost")));
++
++        RESUME_INTERRUPTS();
++
++        // If we were handling an extended-query-protocol message, skip till next Sync.
++        // This also causes us not to issue ReadyForQuery (until we get Sync).
++
++        if (!ignore_till_sync)
++            send_ready_for_query = true;
++#endif
++
++#if !defined(INITDB_SINGLE)
++       if (pq_buffer_remaining_data()>0) {
++            if (canary_ex++ > 8)
++                abort();
++            goto incoming;
++       } else
++            goto wire_flush;
++#endif
++    }
++
++	PG_exception_stack = &local_sigjmp_buf;
++
+diff --git a/pglite-wasm/pgl_stubs.h b/pglite-wasm/pgl_stubs.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0df3dbecc862a10bbfb6c2319394a0f67a8faa72
+--- /dev/null
++++ b/pglite-wasm/pgl_stubs.h
+@@ -0,0 +1,136 @@
++#pragma once
++
++#include "../src/interfaces/libpq/pqexpbuffer.h"
++
++// option_parse_int parse_sync_method
++#include "../src/fe_utils/option_utils.c"
++
++static void
++init_locale(const char *categoryname, int category, const char *locale) {
++	if (pg_perm_setlocale(category, locale) == NULL &&
++		pg_perm_setlocale(category, "C") == NULL)
++		elog(FATAL, "could not adopt \"%s\" locale nor C locale for %s", locale, categoryname);
++}
++
++
++void
++PostgresMain(const char *dbname, const char *username) {
++    // unused
++}
++
++
++// embedded initdb requirements
++void
++get_restricted_token(void) {
++    // stub
++}
++
++void *
++pg_malloc(size_t size) {
++	return malloc(size);
++}
++
++void *
++pg_malloc_extended(size_t size, int flags) {
++    return malloc(size);
++}
++
++void *
++pg_realloc(void *ptr, size_t size) {
++    return realloc(ptr, size);
++}
++
++void
++pg_free(void *ptr)
++{
++    free(ptr);
++}
++
++void *
++pg_malloc_mul(Size count, Size size)
++{
++    return pg_malloc(mul_size(count, size));
++}
++
++void *
++pg_realloc_mul(void *ptr, Size count, Size size)
++{
++    return pg_realloc(ptr, mul_size(count, size));
++}
++
++char *
++pg_strdup(const char *in) {
++	char	   *tmp;
++
++	if (!in) {
++    	fprintf(stderr, _("cannot duplicate null pointer (internal error)\n"));
++		exit(EXIT_FAILURE);
++	}
++	tmp = strdup(in);
++	if (!tmp) {
++		fprintf(stderr, _("out of memory\n"));
++		exit(EXIT_FAILURE);
++	}
++	return tmp;
++}
++
++char *
++simple_prompt(const char *prompt, bool echo) {
++    return pg_strdup("");
++}
++
++
++#ifndef PG16
++int
++ProcessStartupPacket(Port *port, bool ssl_done, bool gss_done) {
++    PDEBUG("# 89:" __FILE__ " ProcessStartupPacket: STUB");
++    return STATUS_OK;
++}
++
++const char *
++select_default_timezone(const char *share_path) {
++    fprintf(stderr, "# 95:" __FILE__ " select_default_timezone(%s): STUB\n", share_path);
++	return getenv("TZ");
++}
++
++
++
++bool
++appendShellStringNoError(PQExpBuffer buf, const char *str) {
++	bool		ok = true;
++
++	const char *p;
++
++	if (*str != '\0' &&
++		strspn(str, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:") == strlen(str))
++	{
++		appendPQExpBufferStr(buf, str);
++		return ok;
++	}
++	appendPQExpBufferChar(buf, '\'');
++	for (p = str; *p; p++)
++	{
++		if (*p == '\n' || *p == '\r')
++		{
++			ok = false;
++			continue;
++		}
++
++		if (*p == '\'')
++			appendPQExpBufferStr(buf, "'\"'\"'");
++		else
++			appendPQExpBufferChar(buf, *p);
++	}
++	appendPQExpBufferChar(buf, '\'');
++	return ok;
++}
++
++void
++appendShellString(PQExpBuffer buf, const char *str) {
++	if (!appendShellStringNoError(buf, str))
++	{
++		fprintf(stderr, _("shell command argument contains a newline or carriage return: \"%s\"\n"), str);
++		exit(EXIT_FAILURE);
++	}
++}
++#endif
+diff --git a/pglite-wasm/pgl_tools.h b/pglite-wasm/pgl_tools.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..295586f60ef14578878a8933dfa1b536b246e3a6
+--- /dev/null
++++ b/pglite-wasm/pgl_tools.h
+@@ -0,0 +1,83 @@
++#pragma once
++
++
++#define STROPS_BUF 1024
++
++char tmpstr[STROPS_BUF];
++
++static
++void mkdirp(const char *p) {
++	if (!mkdir(p, 0700)) {
++		fprintf(stderr, "# no '%s' directory, creating one ...\n", p);
++	}
++}
++
++#if FIXME
++#warning "some FIXME are used"
++bool startswith(const char *str, const char *prefix) {
++    // Check if the length of prefix is greater than the string
++    if (strlen(prefix) > strlen(str)) {
++        return false;
++    }
++    // Compare the beginning of the string with the prefix
++    return strncmp(str, prefix, strlen(prefix)) == 0;
++}
++#endif
++
++void
++strconcat(char*p, const char *head, const char *tail) {
++    int   len;
++
++    len = strnlen(head, STROPS_BUF );
++    p = memcpy(p, head, len);
++    p += len;
++
++    len = strnlen(tail, STROPS_BUF - len);
++    p = memcpy(p, tail, len);
++    p += len;
++    *p = '\0';
++
++}
++
++char *
++setdefault(const char* key, const char *value) {
++    setenv(key, value, 0);
++    return strdup(getenv(key));
++}
++
++char *
++strcat_alloc(const char *head, const char *tail) {
++    char buf[STROPS_BUF];
++    strconcat( &buf[0], head, tail);
++    return strdup((const char *)&buf[0]);
++}
++
++void
++mksub_dir(const char *dir,const char *sub) {
++    char buf[STROPS_BUF];
++    strconcat(&buf[0], dir, sub);
++    mkdirp(&buf[0]);
++}
++
++
++#if PGDEBUG
++static void
++print_bits(size_t const size, void const * const ptr)
++{
++    unsigned char *b = (unsigned char*) ptr;
++    unsigned char byte;
++    int i, j;
++
++    for (i = size-1; i >= 0; i--) {
++        for (j = 7; j >= 0; j--) {
++            byte = (b[i] >> j) & 1;
++            printf("%u", byte);
++        }
++    }
++    puts("");
++}
++#endif // PGDEBUG
++
++
++
++
+diff --git a/pglite/includes/pglite-comm.h b/pglite/includes/pglite-comm.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a84cbf406d2e25fff911c536992c1a52ee49653
+--- /dev/null
++++ b/pglite/includes/pglite-comm.h
+@@ -0,0 +1,88 @@
++#if defined(__EMSCRIPTEN__)
++
++#ifndef PGLITE_COMM_H
++#define PGLITE_COMM_H
++
++#include <emscripten/emscripten.h>
++
++volatile int querylen = 0;
++volatile FILE* queryfp = NULL;
++
++// read FROM JS
++// (i guess return number of bytes written)
++// ssize_t pglite_read(/* ignored */ int socket, void *buffer, size_t length,/* ignored */ int flags,/* ignored */ void *address,/* ignored */ socklen_t *address_len);
++//typedef ssize_t (*pglite_read_t)(/* ignored */ int socket, void *buffer, size_t length,/* ignored */ int flags,/* ignored */ void *address,/* ignored */ unsigned int *address_len);
++typedef ssize_t (*pglite_read_t)(void *buffer, size_t max_length);
++pglite_read_t pglite_read;
++
++// write TO JS
++// (i guess return number of bytes read)
++// ssize_t pglite_write(/* ignored */ int sockfd, const void *buf, size_t len, /* ignored */ int flags);
++// typedef ssize_t (*pglite_write_t)(/* ignored */ int sockfd, const void *buf, size_t len, /* ignored */ int flags);
++typedef ssize_t (*pglite_write_t)(void *buffer, size_t length);
++pglite_write_t pglite_write;
++
++__attribute__((export_name("set_read_write_cbs")))
++void
++set_read_write_cbs(pglite_read_t read_cb, pglite_write_t write_cb) {
++    pglite_read = read_cb;
++    pglite_write = write_cb;
++}
++
++int EMSCRIPTEN_KEEPALIVE fcntl(int __fd, int __cmd, ...) {
++	// dummy 
++	return 0;
++}
++
++int EMSCRIPTEN_KEEPALIVE setsockopt(int __fd, int __level, int __optname,
++	const void *__optval, socklen_t __optlen) {
++		// dummy 
++		return 0;
++}
++
++int EMSCRIPTEN_KEEPALIVE getsockopt(int __fd, int __level, int __optname,
++	void *__restrict __optval,
++	socklen_t *__restrict __optlen) {
++		// dummy 
++		return 0;
++}
++
++int EMSCRIPTEN_KEEPALIVE getsockname(int __fd, struct sockaddr * __addr,
++	socklen_t *__restrict __len) {
++		// dummy 
++		return 0;
++	}
++
++ssize_t EMSCRIPTEN_KEEPALIVE
++	recv(int __fd, void *__buf, size_t __n, int __flags) {
++		ssize_t got = pglite_read(__buf, __n);
++		return got;
++	}
++
++ssize_t EMSCRIPTEN_KEEPALIVE
++	send(int __fd, const void *__buf, size_t __n, int __flags) {
++		ssize_t wrote = pglite_write(__buf, __n);
++		return wrote;
++	}
++
++int EMSCRIPTEN_KEEPALIVE
++    connect(int socket, const struct sockaddr *address, socklen_t address_len) {
++		// dummy
++		return 0;
++	}
++
++struct pollfd {
++    int   fd;         /* file descriptor */
++    short events;     /* requested events */
++	short revents;    /* returned events */
++};
++
++int EMSCRIPTEN_KEEPALIVE
++    poll(struct pollfd fds[], ssize_t nfds, int timeout) {
++		// dummy
++		return nfds;
++	}
++
++#endif
++
++#endif // ifndef PGLITE_COMM_H
+\ No newline at end of file
+diff --git a/src/Makefile.shlib b/src/Makefile.shlib
+index cd1543550ca5bf6815fa1fd205d40d427697de11..f69b31019e6063b75d4f56e4d82ebad9a58d2da6 100644
+--- a/src/Makefile.shlib
++++ b/src/Makefile.shlib
+@@ -238,6 +238,34 @@ ifeq ($(SHLIB_EXPORTS),)
+   override CXXFLAGS += $(CXXFLAGS_SL_MODULE)
+ endif
+ 
++ifeq ($(PORTNAME), emscripten)
++  LINK.shared       = $(COMPILER) -shared -sSIDE_MODULE=1 -Wno-unused-function
++  ifdef soname
++    # emscripten uses unversioned shared libraries
++    shlib     = $(shlib_bare)
++    soname        = $(shlib_bare)
++  endif
++  BUILD.exports     = ( $(AWK) '/^[^\#]/ {printf "%s\n",$$1}' $< ) | sort -u >$@
++#  BUILD.exports     = ( echo '{ global:'; $(AWK) '/^[^\#]/ {printf "%s;\n",$$1}' $<; echo ' local: *; };' ) >$@
++  exports_file      = $(SHLIB_EXPORTS:%.txt=%.list)
++#  ifneq (,$(exports_file))
++#    LINK.shared     += -Wl,--version-script=$(exports_file)
++#  endif
++endif
++
++ifeq ($(PORTNAME), wasi)
++  LINK.shared       = wasi-shared
++  ifdef soname
++    # emscripten uses unversioned shared libraries
++    shlib     = $(shlib_bare)
++    soname        = $(shlib_bare)
++  endif
++  BUILD.exports     = ( echo '{ global:'; $(AWK) '/^[^\#]/ {printf "%s;\n",$$1}' $<; echo ' local: *; };' ) >$@
++  exports_file      = $(SHLIB_EXPORTS:%.txt=%.list)
++#  ifneq (,$(exports_file))
++#    LINK.shared     += -Wl,--version-script=$(exports_file)
++#  endif
++endif
+ 
+ ##
+ ## BUILD
+@@ -253,8 +281,11 @@ all-lib: lib$(NAME).pc
+ endif
+ 
+ all-static-lib: $(stlib)
+-
++ifdef wasi
++all-shared-lib: all-static-lib
++else
+ all-shared-lib: $(shlib)
++endif
+ 
+ # In this rule, "touch $@" works around a problem on some platforms wherein
+ # ar updates the library file's mod time with a value calculated to
+diff --git a/src/backend/Makefile b/src/backend/Makefile
+index 4bb76d3d397ab583bf831f97b6658321cebfec78..fb983b521086cfc28f787b4f88445786c06b208e 100644
+--- a/src/backend/Makefile
++++ b/src/backend/Makefile
+@@ -59,9 +59,11 @@ LOCALOBJS += utils/probes.o
+ endif
+ endif
+ 
+-OBJS = \
++ONLYOBJS = \
+ 	$(LOCALOBJS) \
+-	$(SUBDIROBJS) \
++	$(SUBDIROBJS)
++OBJS = \
++	$(ONLYOBJS) \
+ 	$(top_builddir)/src/common/libpgcommon_srv.a \
+ 	$(top_builddir)/src/port/libpgport_srv.a
+ 
+@@ -83,6 +85,7 @@ override LDFLAGS := $(LDFLAGS) $(LDFLAGS_EX) $(LDFLAGS_EX_BE)
+ 
+ all: submake-libpgport submake-catalog-headers submake-utils-headers postgres $(POSTGRES_IMP)
+ 
++ifneq ($(PORTNAME), emscripten)
+ ifneq ($(PORTNAME), cygwin)
+ ifneq ($(PORTNAME), win32)
+ ifneq ($(PORTNAME), aix)
+@@ -93,6 +96,22 @@ postgres: $(OBJS)
+ endif
+ endif
+ endif
++endif
++
++ifeq ($(PORTNAME), emscripten)
++AR ?= llvm-ar
++LIBPGCORE ?= libpgcore.a
++LIBPG = libpostgres.a
++LIBPGMAIN = libpgmain.a
++PGCORE = $(top_builddir)/src/common/libpgcommon_srv.a $(top_builddir)/src/port/libpgport_srv.a $(LIBPG)
++PGMAIN = main/main.o tcop/postgres.o
++postgres: $(OBJS)
++	$(AR) rcs $(LIBPGMAIN) $(PGMAIN)
++	$(AR) rcs $(LIBPG) $(filter-out $(PGMAIN),$(call expand_subsys,$(ONLYOBJS)))
++	$(CC) -r -o $(top_builddir)/libpgcore.o -Wl,--whole-archive $(PGCORE)
++	$(AR) rcs $(LIBPGCORE) $(top_builddir)/libpgcore.o
++	COPTS="$(LOPTS)" $(CC) $(MAIN_MODULE) $(CFLAGS) $(LDFLAGS) -o $@$(X) $(LIBPGCORE) $(LIBPGMAIN) $(LIBS)
++endif
+ 
+ ifeq ($(PORTNAME), cygwin)
+ 
+@@ -137,7 +156,7 @@ $(POSTGRES_IMP): $(OBJS)
+ 
+ endif # aix
+ 
+-$(top_builddir)/src/port/libpgport_srv.a: | submake-libpgport
++$(top_builddir)/src/port/libpgport_srv.a $(top_builddir)/src/common/libpgcommon_srv.a: | submake-libpgport
+ 
+ 
+ # The following targets are specified in make commands that appear in
+@@ -215,6 +234,11 @@ ifeq ($(PORTNAME), win32)
+ ifeq ($(MAKE_DLL), true)
+ 	$(INSTALL_DATA) libpostgres.a '$(DESTDIR)$(libdir)/libpostgres.a'
+ endif
++endif
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_DATA) $(LIBPG) '$(DESTDIR)$(libdir)/libpostgres.a'
++	$(INSTALL_DATA) $(LIBPGCORE) '$(DESTDIR)$(libdir)/libpgcore.a'
++	$(INSTALL_DATA) $(LIBPGMAIN) '$(DESTDIR)$(libdir)/libpgmain.a'
+ endif
+ 	$(MAKE) -C catalog install-data
+ 	$(MAKE) -C tsearch install-data
+@@ -237,6 +261,9 @@ ifeq ($(MAKE_EXPORTS), true)
+ 	$(INSTALL_DATA) $(POSTGRES_IMP) '$(DESTDIR)$(pkglibdir)/$(POSTGRES_IMP)'
+ 	$(INSTALL_PROGRAM) $(MKLDEXPORT) '$(DESTDIR)$(pgxsdir)/$(MKLDEXPORT_DIR)/mkldexport.sh'
+ endif
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) postgres.wasm '$(DESTDIR)$(bindir)/postgres.wasm'
++endif
+ 
+ .PHONY: install-bin
+ 
+@@ -257,7 +284,6 @@ ifeq ($(MAKE_EXPORTS), true)
+ 	$(MKDIR_P) '$(DESTDIR)$(pgxsdir)/$(MKLDEXPORT_DIR)'
+ endif
+ 
+-
+ ##########################################################################
+ 
+ uninstall:
+@@ -275,6 +301,12 @@ ifeq ($(PORTNAME), win32)
+ ifeq ($(MAKE_DLL), true)
+ 	rm -f '$(DESTDIR)$(libdir)/libpostgres.a'
+ endif
++endif
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(libdir)/libpostgres.a'
++	rm -f '$(DESTDIR)$(libdir)/libpgcore.a'
++	rm -f '$(DESTDIR)$(libdir)/libpgmain.a'
++	rm -f '$(DESTDIR)$(bindir)/postgres.wasm'
+ endif
+ 	$(MAKE) -C catalog uninstall-data
+ 	$(MAKE) -C tsearch uninstall-data
+@@ -298,6 +330,9 @@ endif
+ ifeq ($(PORTNAME), win32)
+ 	rm -f postgres.dll libpostgres.a $(WIN32RES)
+ endif
++ifeq ($(PORTNAME), emscripten)
++	rm -f postgres.wasm libpostgres.a libpgcore.a libpgmain.a $(top_builddir)/libpgcore.o
++endif
+ 
+ distclean: clean
+ # generated by configure
+diff --git a/src/backend/access/nbtree/nbtutils.c b/src/backend/access/nbtree/nbtutils.c
+index 82248a1b77fb11defe7b74f8dd53cc1a5aac8146..642aa843a9951cd4ca2d2d18596fa1494102db8c 100644
+--- a/src/backend/access/nbtree/nbtutils.c
++++ b/src/backend/access/nbtree/nbtutils.c
+@@ -958,7 +958,7 @@ _bt_allequalimage(Relation rel, bool debugmessage)
+ 			break;
+ 		}
+ 	}
+-
++#if !defined(__EMSCRIPTEN__)
+ 	if (debugmessage)
+ 	{
+ 		if (allequalimage)
+@@ -968,6 +968,6 @@ _bt_allequalimage(Relation rel, bool debugmessage)
+ 			elog(DEBUG1, "index \"%s\" cannot use deduplication",
+ 				 RelationGetRelationName(rel));
+ 	}
+-
++#endif
+ 	return allequalimage;
+ }
+diff --git a/src/backend/access/transam/xact.c b/src/backend/access/transam/xact.c
+index b55b770c2ba5d207e00d6ef43d6149adc8f32ba6..a98f36d36620109b339ba779a9701170791919ba 100644
+--- a/src/backend/access/transam/xact.c
++++ b/src/backend/access/transam/xact.c
+@@ -1843,6 +1843,7 @@ RecordTransactionAbort(bool isSubXact)
+ 	if (TransactionIdDidCommit(xid))
+ 		elog(PANIC, "cannot abort transaction %u, it was already committed",
+ 			 xid);
++	else elog(WARNING, "# 1743: aborting transaction %u", xid);
+ 
+ 	/*
+ 	 * Are we using the replication origins feature?  Or, in other words, are
+@@ -2932,7 +2933,9 @@ AbortTransaction(void)
+ 	 * handler.  We do this fairly early in the sequence so that the timeout
+ 	 * infrastructure will be functional if needed while aborting.
+ 	 */
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	sigprocmask(SIG_SETMASK, &UnBlockSig, NULL);
++#endif
+ 
+ 	/*
+ 	 * check the current transaction state
+@@ -5402,7 +5405,10 @@ AbortSubTransaction(void)
+ 	 * handler.  We do this fairly early in the sequence so that the timeout
+ 	 * infrastructure will be functional if needed while aborting.
+ 	 */
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	sigprocmask(SIG_SETMASK, &UnBlockSig, NULL);
++#endif
++
+ 
+ 	/*
+ 	 * check the current transaction state
+diff --git a/src/backend/access/transam/xlogarchive.c b/src/backend/access/transam/xlogarchive.c
+index 0d9ffc99726a4a738e00175974b27d7637e587b8..02ad8c63bc6c0eb900425f7c2fc463dda9d67202 100644
+--- a/src/backend/access/transam/xlogarchive.c
++++ b/src/backend/access/transam/xlogarchive.c
+@@ -33,6 +33,10 @@
+ #include "storage/ipc.h"
+ #include "utils/wait_event.h"
+ 
++#if defined(__wasi__)
++#define system(cmd) system_wasi(cmd)
++#endif
++
+ /*
+  * Attempt to retrieve the specified file from off-line archival storage.
+  * If successful, fill "path" with its complete path (note that this will be
+diff --git a/src/backend/bootstrap/bootstrap.c b/src/backend/bootstrap/bootstrap.c
+index 00786d8c0faff92e3f5adcf13b09425b30dcca93..9c3605b0736d5b7e5688a34bcf934f8e71ed6717 100644
+--- a/src/backend/bootstrap/bootstrap.c
++++ b/src/backend/bootstrap/bootstrap.c
+@@ -235,7 +235,11 @@ CheckerModeMain(void)
+  *	 to shared memory sizing, options work (or at least do not cause an error
+  *	 up to shared memory creation).
+  */
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ void
++#else
++int
++#endif
+ BootstrapModeMain(int argc, char *argv[], bool check_only)
+ {
+ 	int			i;
+@@ -443,7 +447,12 @@ BootstrapModeMain(int argc, char *argv[], bool check_only)
+ 
+ 	/* Clean up and exit */
+ 	cleanup();
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	proc_exit(0);
++#else
++	puts("# 338 cleanup(boot): " __FILE__);
++	return 0;
++#endif
+ }
+ 
+ 
+diff --git a/src/backend/catalog/index.c b/src/backend/catalog/index.c
+index 9941355657275149fb618a5e76224dceb60b1d9c..edd1957bdc1d6e1dfa201caae03bf4546293212c 100644
+--- a/src/backend/catalog/index.c
++++ b/src/backend/catalog/index.c
+@@ -3151,7 +3151,7 @@ index_build(Relation heapRelation,
+ 		indexInfo->ii_ParallelWorkers =
+ 			plan_create_index_workers(RelationGetRelid(heapRelation),
+ 									  RelationGetRelid(indexRelation));
+-
++#if !defined(__EMSCRIPTEN__)
+ 	if (indexInfo->ii_ParallelWorkers == 0)
+ 		ereport(DEBUG1,
+ 				(errmsg_internal("building index \"%s\" on table \"%s\" serially",
+@@ -3163,7 +3163,7 @@ index_build(Relation heapRelation,
+ 								 RelationGetRelationName(indexRelation),
+ 								 RelationGetRelationName(heapRelation),
+ 								 indexInfo->ii_ParallelWorkers)));
+-
++#endif
+ 	/*
+ 	 * Switch to the table owner's userid, so that any index functions are run
+ 	 * as that user.  Also lock down security-restricted operations and
+diff --git a/src/backend/commands/async.c b/src/backend/commands/async.c
+index a9777a7e838d6026ffb7acedb258d6c05c21d95a..adb19217dffcfdeb4f1154c13a080fe8df5892f2 100644
+--- a/src/backend/commands/async.c
++++ b/src/backend/commands/async.c
+@@ -2388,8 +2388,12 @@ SignalBackends(void)
+ 		 * NotifyQueueLock; which is unlikely but certainly possible. So we
+ 		 * just log a low-level debug message if it happens.
+ 		 */
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++        HandleNotifyInterrupt();
++#else
+ 		if (SendProcSignal(pid, PROCSIG_NOTIFY_INTERRUPT, signalProcnos[i]) < 0)
+ 			elog(DEBUG3, "could not signal backend with PID %d: %m", pid);
++#endif
+ 	}
+ }
+ 
+diff --git a/src/backend/commands/collationcmds.c b/src/backend/commands/collationcmds.c
+index 92faa60a750d8e006f832b8500b4ba4a11a9dbe7..6c586c2f11f961fbd4c3fea12b03faedb58d4940 100644
+--- a/src/backend/commands/collationcmds.c
++++ b/src/backend/commands/collationcmds.c
+@@ -870,14 +870,14 @@ pg_import_system_collations(PG_FUNCTION_ARGS)
+ 		maxaliases = 100;
+ 		aliases = palloc_array(CollAliasData, maxaliases);
+ 		naliases = 0;
+-
+ 		locale_a_handle = OpenPipeStream("locale -a", "r");
+-		if (locale_a_handle == NULL)
++		if (locale_a_handle == NULL) {
++            puts("======================== ERROR ================");
+ 			ereport(ERROR,
+ 					(errcode_for_file_access(),
+ 					 errmsg("could not execute command \"%s\": %m",
+ 							"locale -a")));
+-
++        }
+ 		while (fgets(localebuf, sizeof(localebuf), locale_a_handle))
+ 		{
+ 			size_t		len;
+diff --git a/src/backend/commands/dbcommands.c b/src/backend/commands/dbcommands.c
+index 15b93512e4bf5b3c05afe08bd0fe67733938285e..bc99f8a8bdb53ffed73884127dec97fb3c329316 100644
+--- a/src/backend/commands/dbcommands.c
++++ b/src/backend/commands/dbcommands.c
+@@ -1935,8 +1935,9 @@ dropdb(const char *dbname, bool missing_ok, bool force)
+ 	RequestCheckpoint(CHECKPOINT_FAST | CHECKPOINT_FORCE | CHECKPOINT_WAIT);
+ 
+ 	/* Close all smgr fds in all backends. */
++#if !defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ 	WaitForProcSignalBarrier(EmitProcSignalBarrier(PROCSIGNAL_BARRIER_SMGRRELEASE));
+-
++#endif
+ 	/*
+ 	 * Remove all tablespace subdirs belonging to the database.
+ 	 */
+diff --git a/src/backend/commands/event_trigger.c b/src/backend/commands/event_trigger.c
+index 08f8f4c3f24cb6417de68baff5f0be0184133240..81a649a350b4ddffba35d084e947aa01bcc005cc 100644
+--- a/src/backend/commands/event_trigger.c
++++ b/src/backend/commands/event_trigger.c
+@@ -729,6 +729,7 @@ EventTriggerDDLCommandStart(Node *parsetree)
+ 	List	   *runlist;
+ 	EventTriggerData trigdata;
+ 
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	/*
+ 	 * Event Triggers are completely disabled in standalone mode.  There are
+ 	 * (at least) two reasons for this:
+@@ -750,6 +751,10 @@ EventTriggerDDLCommandStart(Node *parsetree)
+ 	 */
+ 	if (!IsUnderPostmaster || !event_triggers)
+ 		return;
++#else
++	if (!event_triggers)
++		return;
++#endif
+ 
+ 	runlist = EventTriggerCommonSetup(parsetree,
+ 									  EVT_DDLCommandStart,
+@@ -779,14 +784,17 @@ EventTriggerDDLCommandEnd(Node *parsetree)
+ {
+ 	List	   *runlist;
+ 	EventTriggerData trigdata;
+-
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	/*
+ 	 * See EventTriggerDDLCommandStart for a discussion about why event
+ 	 * triggers are disabled in single user mode or via GUC.
+ 	 */
+ 	if (!IsUnderPostmaster || !event_triggers)
+ 		return;
+-
++#else
++	if (!event_triggers)
++		return;
++#endif
+ 	/*
+ 	 * Also do nothing if our state isn't set up, which it won't be if there
+ 	 * weren't any relevant event triggers at the start of the current DDL
+@@ -827,14 +835,17 @@ EventTriggerSQLDrop(Node *parsetree)
+ {
+ 	List	   *runlist;
+ 	EventTriggerData trigdata;
+-
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	/*
+ 	 * See EventTriggerDDLCommandStart for a discussion about why event
+ 	 * triggers are disabled in single user mode or via a GUC.
+ 	 */
+ 	if (!IsUnderPostmaster || !event_triggers)
+ 		return;
+-
++#else
++	if (!event_triggers)
++		return;
++#endif
+ 	/*
+ 	 * Use current state to determine whether this event fires at all.  If
+ 	 * there are no triggers for the sql_drop event, then we don't have
+@@ -900,7 +911,7 @@ EventTriggerOnLogin(void)
+ {
+ 	List	   *runlist;
+ 	EventTriggerData trigdata;
+-
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	/*
+ 	 * See EventTriggerDDLCommandStart for a discussion about why event
+ 	 * triggers are disabled in single user mode or via a GUC.  We also need a
+@@ -909,7 +920,10 @@ EventTriggerOnLogin(void)
+ 	if (!IsUnderPostmaster || !event_triggers ||
+ 		!OidIsValid(MyDatabaseId) || !MyDatabaseHasLoginEventTriggers)
+ 		return;
+-
++#else
++	if (!event_triggers || !OidIsValid(MyDatabaseId) || !MyDatabaseHasLoginEventTriggers)
++		return;
++#endif
+ 	StartTransactionCommand();
+ 	runlist = EventTriggerCommonSetup(NULL,
+ 									  EVT_Login, "login",
+@@ -1014,14 +1028,17 @@ EventTriggerTableRewrite(Node *parsetree, Oid tableOid, int reason)
+ {
+ 	List	   *runlist;
+ 	EventTriggerData trigdata;
+-
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	/*
+ 	 * See EventTriggerDDLCommandStart for a discussion about why event
+ 	 * triggers are disabled in single user mode or via a GUC.
+ 	 */
+ 	if (!IsUnderPostmaster || !event_triggers)
+ 		return;
+-
++#else
++	if (!event_triggers)
++		return;
++#endif
+ 	/*
+ 	 * Also do nothing if our state isn't set up, which it won't be if there
+ 	 * weren't any relevant event triggers at the start of the current DDL
+diff --git a/src/backend/libpq/be-secure.c b/src/backend/libpq/be-secure.c
+index d69106e654587fb832c08a576b0de5f790e986b5..287ed738d58fdbb4ba8dbc64571ea12dc764c93d 100644
+--- a/src/backend/libpq/be-secure.c
++++ b/src/backend/libpq/be-secure.c
+@@ -34,6 +34,10 @@
+ #include "utils/injection_point.h"
+ #include "utils/wait_event.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "pglite-comm.h"
++#endif
++
+ char	   *ssl_library;
+ char	   *ssl_cert_file;
+ char	   *ssl_key_file;
+diff --git a/src/backend/libpq/pqcomm.c b/src/backend/libpq/pqcomm.c
+index 3704d1210031b98d2ffd84870ce563f42f4105bd..965b00fd94df404fdd9b5167789e455394a61dbe 100644
+--- a/src/backend/libpq/pqcomm.c
++++ b/src/backend/libpq/pqcomm.c
+@@ -121,7 +121,6 @@ static char *PqSendBuffer;
+ static int	PqSendBufferSize;	/* Size send buffer */
+ static size_t PqSendPointer;	/* Next index to store a byte in PqSendBuffer */
+ static size_t PqSendStart;		/* Next index to send a byte in PqSendBuffer */
+-
+ static char PqRecvBuffer[PQ_RECV_BUFFER_SIZE];
+ static int	PqRecvPointer;		/* Next index to read a byte from PqRecvBuffer */
+ static int	PqRecvLength;		/* End of data available in PqRecvBuffer */
+@@ -180,7 +179,6 @@ pq_init(ClientSocket *client_sock)
+ 	port->sock = client_sock->sock;
+ 	memcpy(&port->raddr.addr, &client_sock->raddr.addr, client_sock->raddr.salen);
+ 	port->raddr.salen = client_sock->raddr.salen;
+-
+ 	/* fill in the server (local) address */
+ 	port->laddr.salen = sizeof(port->laddr.addr);
+ 	if (getsockname(port->sock,
+@@ -279,7 +277,6 @@ pq_init(ClientSocket *client_sock)
+ 	PqSendPointer = PqSendStart = PqRecvPointer = PqRecvLength = 0;
+ 	PqCommBusy = false;
+ 	PqCommReadingMsg = false;
+-
+ 	/* set up process-exit hook to close the socket */
+ 	on_proc_exit(socket_close, 0);
+ 
+@@ -309,7 +306,6 @@ pq_init(ClientSocket *client_sock)
+ 								  MyLatch, NULL);
+ 	AddWaitEventToSet(FeBeWaitSet, WL_POSTMASTER_DEATH, PGINVALID_SOCKET,
+ 					  NULL, NULL);
+-
+ 	/*
+ 	 * The event positions match the order we added them, but let's sanity
+ 	 * check them to be sure.
+diff --git a/src/backend/main/main.c b/src/backend/main/main.c
+index f0580ae00d8951cc76bdf20689f644ee0f2ffbd1..033f223ae7411e605feaafb82147346883ec945d 100644
+--- a/src/backend/main/main.c
++++ b/src/backend/main/main.c
+@@ -44,20 +44,6 @@
+ const char *progname;
+ static bool reached_main = false;
+ 
+-/* names of special must-be-first options for dispatching to subprograms */
+-static const char *const DispatchOptionNames[] =
+-{
+-	[DISPATCH_CHECK] = "check",
+-	[DISPATCH_BOOT] = "boot",
+-	[DISPATCH_FORKCHILD] = "forkchild",
+-	[DISPATCH_DESCRIBE_CONFIG] = "describe-config",
+-	[DISPATCH_SINGLE] = "single",
+-	/* DISPATCH_POSTMASTER has no name */
+-};
+-
+-StaticAssertDecl(lengthof(DispatchOptionNames) == DISPATCH_POSTMASTER,
+-				 "array length mismatch");
+-
+ static void startup_hacks(const char *progname);
+ static void init_locale(const char *categoryname, int category, const char *locale);
+ static void help(const char *progname);
+@@ -232,39 +218,6 @@ main(int argc, char *argv[])
+ 	abort();
+ }
+ 
+-/*
+- * Returns the matching DispatchOption value for the given option name.  If no
+- * match is found, DISPATCH_POSTMASTER is returned.
+- */
+-DispatchOption
+-parse_dispatch_option(const char *name)
+-{
+-	for (size_t i = 0; i < lengthof(DispatchOptionNames); i++)
+-	{
+-		/*
+-		 * Unlike the other dispatch options, "forkchild" takes an argument,
+-		 * so we just look for the prefix for that one.  For non-EXEC_BACKEND
+-		 * builds, we never want to return DISPATCH_FORKCHILD, so skip over it
+-		 * in that case.
+-		 */
+-		if (i == DISPATCH_FORKCHILD)
+-		{
+-#ifdef EXEC_BACKEND
+-			if (strncmp(DispatchOptionNames[DISPATCH_FORKCHILD], name,
+-						strlen(DispatchOptionNames[DISPATCH_FORKCHILD])) == 0)
+-				return DISPATCH_FORKCHILD;
+-#endif
+-			continue;
+-		}
+-
+-		if (strcmp(DispatchOptionNames[i], name) == 0)
+-			return (DispatchOption) i;
+-	}
+-
+-	/* no match means this is a postmaster */
+-	return DISPATCH_POSTMASTER;
+-}
+-
+ /*
+  * Place platform-specific startup hacks here.  This is the right
+  * place to put code that must be executed early in the launch of any new
+diff --git a/src/backend/port/posix_sema.c b/src/backend/port/posix_sema.c
+index 0490ce219138ab80d58a65a7b8cb9feee586632a..b1ee55d46875b0d244f8d30e1913bc3d7e50319f 100644
+--- a/src/backend/port/posix_sema.c
++++ b/src/backend/port/posix_sema.c
+@@ -165,10 +165,16 @@ PGSemaphoreReset(PGSemaphore sema)
+ 	 * There's no direct API for this in POSIX, so we have to ratchet the
+ 	 * semaphore down to 0 with repeated trywait's.
+ 	 */
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++    sem_trywait(PG_SEM_REF(sema));
++    return;
++#else
+ 	for (;;)
+ 	{
+ 		if (sem_trywait(PG_SEM_REF(sema)) < 0)
+ 		{
++
++
+ 			if (errno == EAGAIN || errno == EDEADLK)
+ 				break;			/* got it down to 0 */
+ 			if (errno == EINTR)
+@@ -176,6 +182,7 @@ PGSemaphoreReset(PGSemaphore sema)
+ 			elog(FATAL, "sem_trywait failed: %m");
+ 		}
+ 	}
++#endif
+ }
+ 
+ /*
+diff --git a/src/backend/port/sysv_shmem.c b/src/backend/port/sysv_shmem.c
+index 2e3886cf9fe4923cef05665bdc3ecb8102657966..43f219438a1b6bf83a2096eb6dad3283d4b73ce5 100644
+--- a/src/backend/port/sysv_shmem.c
++++ b/src/backend/port/sysv_shmem.c
+@@ -17,8 +17,8 @@
+  *
+  *-------------------------------------------------------------------------
+  */
++#define PG_SHMEM
+ #include "postgres.h"
+-
+ #include <signal.h>
+ #include <unistd.h>
+ #include <sys/file.h>
+@@ -702,12 +702,47 @@ PGShmemHeader *
+ PGSharedMemoryCreate(Size size,
+ 					 PGShmemHeader **shim)
+ {
+-	IpcMemoryKey NextShmemSegID;
+-	void	   *memAddress;
++	IpcMemoryKey NextShmemSegID = 0;
++	void	   *memAddress = NULL;
+ 	PGShmemHeader *hdr;
+ 	struct stat statbuf;
+ 	Size		sysvsize;
+ 
++/*
++    puts("@\n@\n@\n@\n@\n@\n PGSharedMemoryCreate @\n@\n@\n@\n@\n@\n");
++
++	elog(NOTICE, "Init WASM shared memory");
++
++	hdr = (PGShmemHeader *) malloc(size);
++	hdr->creatorPID = getpid();
++	hdr->magic = PGShmemMagic;
++	hdr->dsm_control = 0;
++
++
++	hdr->device = statbuf.st_dev;
++	hdr->inode = statbuf.st_ino;
++
++	hdr->totalsize = size;
++	hdr->freeoffset = MAXALIGN(sizeof(PGShmemHeader));
++	*shim = hdr;
++
++	UsedShmemSegAddr = memAddress;
++	UsedShmemSegID = (unsigned long) NextShmemSegID;
++
++	if (AnonymousShmem == NULL)
++		return hdr;
++	memcpy(AnonymousShmem, hdr, sizeof(PGShmemHeader));
++	return (PGShmemHeader *) AnonymousShmem;
++*/
++
++
++
++
++
++
++
++
++
+ 	/*
+ 	 * We use the data directory's ID info (inode and device numbers) to
+ 	 * positively identify shmem segments associated with this data dir, and
+diff --git a/src/backend/postmaster/checkpointer.c b/src/backend/postmaster/checkpointer.c
+index 96eca76d9f2750af1f2ebf4fccc76a230c20e257..ad435ca78854b834c473ed426e2f594446cf84fd 100644
+--- a/src/backend/postmaster/checkpointer.c
++++ b/src/backend/postmaster/checkpointer.c
+@@ -1065,7 +1065,9 @@ RequestCheckpoint(int flags)
+ 	/*
+ 	 * If in a standalone backend, just do it ourselves.
+ 	 */
++#if !defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ 	if (!IsPostmasterEnvironment)
++#endif
+ 	{
+ 		/*
+ 		 * There's no point in doing slow checkpoints in a standalone backend,
+diff --git a/src/backend/postmaster/postmaster.c b/src/backend/postmaster/postmaster.c
+index 34d1c8ae3f66cb9dd324dddc79fc672af725420c..3bebe21b59604c1a3b7b910a52d90c6a101808ba 100644
+--- a/src/backend/postmaster/postmaster.c
++++ b/src/backend/postmaster/postmaster.c
+@@ -489,6 +489,53 @@ int			postmaster_alive_fds[2] = {-1, -1};
+ HANDLE		PostmasterHandle;
+ #endif
+ 
++/* names of special must-be-first options for dispatching to subprograms */
++static const char *const DispatchOptionNames[] =
++{
++	[DISPATCH_CHECK] = "check",
++	[DISPATCH_BOOT] = "boot",
++	[DISPATCH_FORKCHILD] = "forkchild",
++	[DISPATCH_DESCRIBE_CONFIG] = "describe-config",
++	[DISPATCH_SINGLE] = "single",
++	/* DISPATCH_POSTMASTER has no name */
++};
++
++StaticAssertDecl(lengthof(DispatchOptionNames) == DISPATCH_POSTMASTER,
++				 "array length mismatch");
++
++/*
++ * Returns the matching DispatchOption value for the given option name.  If no
++ * match is found, DISPATCH_POSTMASTER is returned.
++ */
++DispatchOption
++parse_dispatch_option(const char *name)
++{
++	for (size_t i = 0; i < lengthof(DispatchOptionNames); i++)
++	{
++		/*
++		 * Unlike the other dispatch options, "forkchild" takes an argument,
++		 * so we just look for the prefix for that one.  For non-EXEC_BACKEND
++		 * builds, we never want to return DISPATCH_FORKCHILD, so skip over it
++		 * in that case.
++		 */
++		if (i == DISPATCH_FORKCHILD)
++		{
++#ifdef EXEC_BACKEND
++			if (strncmp(DispatchOptionNames[DISPATCH_FORKCHILD], name,
++						strlen(DispatchOptionNames[DISPATCH_FORKCHILD])) == 0)
++				return DISPATCH_FORKCHILD;
++#endif
++			continue;
++		}
++
++		if (strcmp(DispatchOptionNames[i], name) == 0)
++			return (DispatchOption) i;
++	}
++
++	/* no match means this is a postmaster */
++	return DISPATCH_POSTMASTER;
++}
++
+ /*
+  * Postmaster main entry point
+  */
+@@ -1479,7 +1526,7 @@ getInstallationPaths(const char *argv0)
+ 	/* Locate the postgres executable itself */
+ 	if (find_my_exec(argv0, my_exec_path) < 0)
+ 		ereport(FATAL,
+-				(errmsg("%s: could not locate my own executable path", argv0)));
++				(errmsg("%s:1536: could not locate my own executable path", argv0)));
+ 
+ #ifdef EXEC_BACKEND
+ 	/* Locate executable backend before we change working directory */
+diff --git a/src/backend/storage/file/fd.c b/src/backend/storage/file/fd.c
+index 443a5dd8f23481759982c9ef755eaea2a2b7f115..0f021b1a0bb45229b094639eab030fe75c0a5e54 100644
+--- a/src/backend/storage/file/fd.c
++++ b/src/backend/storage/file/fd.c
+@@ -69,7 +69,7 @@
+  *
+  *-------------------------------------------------------------------------
+  */
+-
++#define PG_FD
+ #include "postgres.h"
+ 
+ #include <dirent.h>
+@@ -525,6 +525,11 @@ pg_file_exists(const char *name)
+ void
+ pg_flush_data(int fd, pgoff_t offset, pgoff_t nbytes)
+ {
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++    //int res = sync_file_range(fd, offset, nbytes, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
++    (void)fsync(fd);
++    // fprintf(stderr, "# pg_flush_data(int fd=%d, off_t offset=%lld, off_t nbytes=%lld res=%d\n", fd,offset,nbytes, res);
++#else
+ 	/*
+ 	 * Right now file flushing is primarily used to avoid making later
+ 	 * fsync()/fdatasync() calls have less impact. Thus don't trigger flushes
+@@ -698,6 +703,7 @@ retry:
+ 		return;
+ 	}
+ #endif
++#endif /* wasm */
+ }
+ 
+ /*
+@@ -710,7 +716,7 @@ pg_ftruncate(int fd, pgoff_t length)
+ 
+ retry:
+ 	ret = ftruncate(fd, length);
+-
++printf("# 670 pg_ftruncate(int fd=%d, off_t length=%lld)=%d\n" __FILE__, fd, length, ret);
+ 	if (ret == -1 && errno == EINTR)
+ 		goto retry;
+ 
+@@ -742,7 +748,7 @@ pg_truncate(const char *path, pgoff_t length)
+ 
+ retry:
+ 	ret = truncate(path, length);
+-
++printf("# 670 pg_truncate(path=%s, off_t length=%lld)=%d\n" __FILE__, path, length, ret);
+ 	if (ret == -1 && errno == EINTR)
+ 		goto retry;
+ #endif
+@@ -2720,7 +2726,7 @@ OpenTransientFilePerm(const char *fileName, int fileFlags, mode_t fileMode)
+ 
+ 	return -1;					/* failure */
+ }
+-
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ /*
+  * Routines that want to initiate a pipe stream should use OpenPipeStream
+  * rather than plain popen().  This lets fd.c deal with freeing FDs if
+@@ -2780,7 +2786,7 @@ TryAgain:
+ 
+ 	return NULL;
+ }
+-
++#endif
+ /*
+  * Free an AllocateDesc of any type.
+  *
+diff --git a/src/backend/storage/ipc/ipc.c b/src/backend/storage/ipc/ipc.c
+index cb944edd8dfddb0f44f12c8e43401aa2d98511d4..f2c3f78eb802bbae8824bc2165adf4e8d9febba0 100644
+--- a/src/backend/storage/ipc/ipc.c
++++ b/src/backend/storage/ipc/ipc.c
+@@ -104,6 +104,48 @@ static int	on_proc_exit_index,
+ void
+ proc_exit(int code)
+ {
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++	if (code==66) {
++		fprintf(stderr,"# 108:fake shutdown\n");
++		proc_exit_inprogress = true;
++		InterruptPending = false;
++		ProcDiePending = false;
++		QueryCancelPending = false;
++		InterruptHoldoffCount = 1;
++		CritSectionCount = 0;
++
++		error_context_stack = NULL;
++		debug_query_string = NULL;
++
++		shmem_exit_inprogress = true;
++		int save_before_shmem_exit_index = before_shmem_exit_index;
++		while (--before_shmem_exit_index >= 0) {
++			if (before_shmem_exit_index!=4) {
++				printf("# skipped shmem_exit_index=%d/%d\n", before_shmem_exit_index, save_before_shmem_exit_index);
++				continue;
++			} else
++				printf("# before_shmem_exit_index=%d/%d\n", before_shmem_exit_index, save_before_shmem_exit_index);
++			before_shmem_exit_list[before_shmem_exit_index].function(code, before_shmem_exit_list[before_shmem_exit_index].arg);
++		}
++		before_shmem_exit_index = save_before_shmem_exit_index;
++		puts("# dsm_backend_shutdown ?");
++		// dsm_backend_shutdown();
++		shmem_exit_inprogress = false;
++		/*
++
++		int save_on_proc_exit_index = on_proc_exit_index;
++		while (--on_proc_exit_index >= 0) {
++			printf("# on_proc_exit_list=%d/%d\n", on_proc_exit_list, save_on_proc_exit_index);
++			on_proc_exit_list[on_proc_exit_index].function(code, on_proc_exit_list[on_proc_exit_index].arg);
++		}
++		on_proc_exit_index = save_on_proc_exit_index;
++		*/
++	} else {
++		proc_exit_inprogress = true;
++		fprintf(stderr,"# proc_exit(%d) ignored at 118:%s\n",code, __FILE__);
++    }
++    return;
++#endif
+ 	/* not safe if forked by system(), etc. */
+ 	if (MyProcPid != (int) getpid())
+ 		elog(PANIC, "proc_exit() called in child process");
+@@ -153,7 +195,6 @@ proc_exit(int code)
+ #endif
+ 
+ 	elog(DEBUG3, "exit(%d)", code);
+-
+ 	exit(code);
+ }
+ 
+@@ -229,7 +270,7 @@ void
+ shmem_exit(int code)
+ {
+ 	shmem_exit_inprogress = true;
+-
++if (code!=66){
+ 	/*
+ 	 * Release any LWLocks we might be holding before callbacks run. This
+ 	 * prevents accessing locks in detached DSM segments and allows callbacks
+@@ -283,7 +324,7 @@ shmem_exit(int code)
+ 		on_shmem_exit_list[on_shmem_exit_index].function(code,
+ 														 on_shmem_exit_list[on_shmem_exit_index].arg);
+ 	on_shmem_exit_index = 0;
+-
++}
+ 	shmem_exit_inprogress = false;
+ }
+ 
+@@ -371,6 +412,17 @@ before_shmem_exit(pg_on_exit_callback function, Datum arg)
+ void
+ on_shmem_exit(pg_on_exit_callback function, Datum arg)
+ {
++#if defined(__wasi__) || defined(__EMSCRIPTEN__)
++    if (!atexit_callback_setup) {
++        PDEBUG("# 410:" __FILE__ " on_shmem_exit(pg_on_exit_callback function, Datum arg) FIRST CALL");
++        if (on_shmem_exit_index >= MAX_ON_EXITS) {
++            PDEBUG("# 412:" __FILE__ " on_shmem_exit(pg_on_exit_callback function, Datum arg) OVERFLOW");
++        }
++    } else {
++        PDEBUG("# 415:" __FILE__ " on_shmem_exit(pg_on_exit_callback function, Datum arg) STUB");
++        return;
++    }
++#endif
+ 	if (on_shmem_exit_index >= MAX_ON_EXITS)
+ 		ereport(FATAL,
+ 				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+diff --git a/src/backend/storage/ipc/procsignal.c b/src/backend/storage/ipc/procsignal.c
+index eb0f4d6fcdf67fd22e4cc8bdc6ccf7da4ca9303c..65aea406a7b3fa28dc80e9c54ea6ada91901ffe1 100644
+--- a/src/backend/storage/ipc/procsignal.c
++++ b/src/backend/storage/ipc/procsignal.c
+@@ -465,6 +465,9 @@ WaitForProcSignalBarrier(uint64 generation)
+ 						(errmsg("still waiting for backend with PID %d to accept ProcSignalBarrier",
+ 								(int) pg_atomic_read_u32(&slot->pss_pid))));
+ 			oldval = pg_atomic_read_u64(&slot->pss_barrierGeneration);
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++            break;
++#endif
+ 		}
+ 		ConditionVariableCancelSleep();
+ 	}
+diff --git a/src/backend/storage/ipc/signalfuncs.c b/src/backend/storage/ipc/signalfuncs.c
+index ec9fc2f7b76ac1e86b3896ce5222c6ee6387bcbc..6227bf38732ed66a0b762c7b99671d0a70a98c72 100644
+--- a/src/backend/storage/ipc/signalfuncs.c
++++ b/src/backend/storage/ipc/signalfuncs.c
+@@ -119,7 +119,12 @@ pg_signal_backend(int pid, int sig)
+ 	 */
+ 
+ 	/* If we have setsid(), signal the backend's whole process group */
+-#ifdef HAVE_SETSID
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++#   if PGDEBUG
++    printf("# 103: FIXME: kill(pid=%d, sig=%d) ", pid, sig);
++#   endif
++    if (0)
++#elif defined(HAVE_SETSID)
+ 	if (kill(-pid, sig))
+ #else
+ 	if (kill(pid, sig))
+@@ -127,7 +132,7 @@ pg_signal_backend(int pid, int sig)
+ 	{
+ 		/* Again, just a warning to allow loops */
+ 		ereport(WARNING,
+-				(errmsg("could not send signal to process %d: %m", pid)));
++				(errmsg("# 109: could not send signal to process %d: %m", pid)));
+ 		return SIGNAL_BACKEND_ERROR;
+ 	}
+ 	return SIGNAL_BACKEND_SUCCESS;
+diff --git a/src/backend/storage/ipc/sinvaladt.c b/src/backend/storage/ipc/sinvaladt.c
+index 4cc270ac629c5d758553c934ae556d3bb986cb7a..6a81e3c51aa506c9822d7cefab60801fd0c54267 100644
+--- a/src/backend/storage/ipc/sinvaladt.c
++++ b/src/backend/storage/ipc/sinvaladt.c
+@@ -280,17 +280,21 @@ SharedInvalBackendInit(bool sendOnly)
+ 	 * set hasMessages appropriately.
+ 	 */
+ 	LWLockAcquire(SInvalWriteLock, LW_EXCLUSIVE);
+-
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++    (void)oldPid;
++#else
+ 	oldPid = stateP->procPid;
+ 	if (oldPid != 0)
+ 	{
++
++		elog(WARNING, "sinval slot for backend %d is already in use by process %d",
++			 MyProcNumber, (int) oldPid);
+ 		LWLockRelease(SInvalWriteLock);
+ 		elog(ERROR, "sinval slot for backend %d is already in use by process %d",
+ 			 MyProcNumber, (int) oldPid);
+ 	}
+-
+ 	shmInvalBuffer->pgprocnos[shmInvalBuffer->numProcs++] = MyProcNumber;
+-
++#endif
+ 	/* Fetch next local transaction ID into local memory */
+ 	nextLocalTransactionId = stateP->nextLXID;
+ 
+diff --git a/src/backend/storage/lmgr/proc.c b/src/backend/storage/lmgr/proc.c
+index a168bac3bc91bb69e915ce5e977cf9741d29cce6..d370334e9e4af76aa4a70888a1bff3fa13e452aa 100644
+--- a/src/backend/storage/lmgr/proc.c
++++ b/src/backend/storage/lmgr/proc.c
+@@ -401,7 +401,11 @@ InitProcess(void)
+ 		elog(PANIC, "proc header uninitialized");
+ 
+ 	if (MyProc != NULL)
+-		elog(ERROR, "you already exist");
++#if defined(__wasi__) || defined(__EMSCRIPTEN__)
++		elog(WARNING, "# 309: you already exist");
++#else
++		elog(ERROR, "# 309: you already exist");
++#endif
+ 
+ 	/*
+ 	 * Before we start accessing the shared memory in a serious way, mark
+@@ -632,7 +636,7 @@ InitAuxiliaryProcess(void)
+ 		elog(PANIC, "proc header uninitialized");
+ 
+ 	if (MyProc != NULL)
+-		elog(ERROR, "you already exist");
++		elog(ERROR, "# 522: you already exist");
+ 
+ 	if (IsUnderPostmaster)
+ 		RegisterPostmasterChildActive();
+diff --git a/src/backend/tcop/postgres.c b/src/backend/tcop/postgres.c
+index 1361dfa5526125887a8c339d5b107c8e7bc2d4ef..2cc5beb7e8b490cd43344dc652220dcb6e88604d 100644
+--- a/src/backend/tcop/postgres.c
++++ b/src/backend/tcop/postgres.c
+@@ -4229,7 +4229,7 @@ process_postgres_switches(int argc, char *argv[], GucContext ctx,
+ 	}
+ }
+ 
+-
++#if !defined(PGL_MAIN)
+ /*
+  * PostgresSingleUserMain
+  *     Entry point for single user mode. argc/argv are the command line
+@@ -5215,7 +5215,7 @@ PostgresMain(const char *dbname, const char *username)
+ 		}
+ 	}							/* end of input-reading loop */
+ }
+-
++#endif /* PGL_MAIN */
+ /*
+  * Throw an error if we're a WAL sender process.
+  *
+@@ -5301,7 +5301,6 @@ ShowUsage(const char *title)
+ 					 (long) sys.tv_sec,
+ 					 (long) sys.tv_usec);
+ #ifndef WIN32
+-
+ 	/*
+ 	 * The following rusage fields are not defined by POSIX, but they're
+ 	 * present on all current Unix-like systems so we use them without any
+@@ -5344,7 +5343,6 @@ ShowUsage(const char *title)
+ 					 r.ru_nivcsw - Save_r.ru_nivcsw,
+ 					 r.ru_nvcsw, r.ru_nivcsw);
+ #endif							/* !WIN32 */
+-
+ 	/* remove trailing newline */
+ 	if (str.data[str.len - 1] == '\n')
+ 		str.data[--str.len] = '\0';
+diff --git a/src/backend/tcop/utility.c b/src/backend/tcop/utility.c
+index 1512d2df196e6d12cabbd6ff19694b8f696aeeb2..8bb56abd7a14d4183834c7d2f2f2bf151ec7d8c5 100644
+--- a/src/backend/tcop/utility.c
++++ b/src/backend/tcop/utility.c
+@@ -809,7 +809,7 @@ standard_ProcessUtility(PlannedStmt *pstmt,
+ 				ListenStmt *stmt = (ListenStmt *) parsetree;
+ 
+ 				CheckRestrictedOperation("LISTEN");
+-
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 				/*
+ 				 * We don't allow LISTEN in background processes, as there is
+ 				 * no mechanism for them to collect NOTIFY messages, so they'd
+@@ -825,7 +825,7 @@ standard_ProcessUtility(PlannedStmt *pstmt,
+ 					/* translator: %s is name of a SQL command, eg LISTEN */
+ 							 errmsg("cannot execute %s within a background process",
+ 									"LISTEN")));
+-
++#endif
+ 				Async_Listen(stmt->conditionname);
+ 			}
+ 			break;
+diff --git a/src/backend/utils/error/elog.c b/src/backend/utils/error/elog.c
+index 103a27d8d7ba6acc5cc891151048089fc568bf61..e753eb8429322a53ec3f58f8d68ac135ec60ab2d 100644
+--- a/src/backend/utils/error/elog.c
++++ b/src/backend/utils/error/elog.c
+@@ -360,12 +360,16 @@ errstart(int elevel, const char *domain)
+ 	ErrorData  *edata;
+ 	bool		output_to_server;
+ 	bool		output_to_client = false;
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++#   warning "FIXME: error levels"
++#else
+ 	int			i;
+ 
+ 	/*
+ 	 * Check some cases in which we want to promote an error into a more
+ 	 * severe error.  None of this logic applies for non-error messages.
+ 	 */
++
+ 	if (elevel >= ERROR)
+ 	{
+ 		/*
+@@ -406,7 +410,7 @@ errstart(int elevel, const char *domain)
+ 		for (i = 0; i <= errordata_stack_depth; i++)
+ 			elevel = Max(elevel, errordata[i].elevel);
+ 	}
+-
++#endif
+ 	/*
+ 	 * Now decide whether we need to process this report at all; if it's
+ 	 * warning or less and not enabled for logging, just return false without
+@@ -611,7 +615,11 @@ errfinish(const char *filename, int lineno, const char *funcname)
+ 		 * FATAL termination.  The postmaster may or may not consider this
+ 		 * worthy of panic, depending on which subprocess returns it.
+ 		 */
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++        puts("# 600: proc_exit(FATAL) ignored\r\n");
++#else
+ 		proc_exit(1);
++#endif
+ 	}
+ 
+ 	if (elevel >= PANIC)
+@@ -721,6 +729,7 @@ errsave_finish(struct Node *context, const char *filename, int lineno,
+ 	 */
+ 	if (edata->elevel >= ERROR)
+ 	{
++puts("#712");
+ 		errfinish(filename, lineno, funcname);
+ 		pg_unreachable();
+ 	}
+diff --git a/src/backend/utils/init/miscinit.c b/src/backend/utils/init/miscinit.c
+index bed96ec7ef238f8ff87919b7db06440337901487..783103b3f67381284b0a55da61fffe8265908d7f 100644
+--- a/src/backend/utils/init/miscinit.c
++++ b/src/backend/utils/init/miscinit.c
+@@ -138,7 +138,7 @@ InitPostmasterChild(void)
+ 	 * children, but for consistency we make all postmaster child processes do
+ 	 * this.
+ 	 */
+-#ifdef HAVE_SETSID
++#if defined(HAVE_SETSID) && !defined(__wasi__)
+ 	if (setsid() < 0)
+ 		elog(FATAL, "setsid() failed: %m");
+ #endif
+@@ -216,7 +216,7 @@ InitStandaloneProcess(const char *argv0)
+ 	if (my_exec_path[0] == '\0')
+ 	{
+ 		if (find_my_exec(argv0, my_exec_path) < 0)
+-			elog(FATAL, "%s: could not locate my own executable path",
++			elog(WARNING, "%s:212: could not locate my own executable path",
+ 				 argv0);
+ 	}
+ 
+@@ -342,7 +342,7 @@ checkDataDir(void)
+ 	 *
+ 	 * XXX can we safely enable this check on Windows?
+ 	 */
+-#if !defined(WIN32) && !defined(__CYGWIN__)
++#if !defined(WIN32) && !defined(__CYGWIN__) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	if (stat_buf.st_uid != geteuid())
+ 		ereport(FATAL,
+ 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+@@ -362,7 +362,7 @@ checkDataDir(void)
+ 	 * be proper support for Unix-y file permissions.  Need to think of a
+ 	 * reasonable check to apply on Windows.
+ 	 */
+-#if !defined(WIN32) && !defined(__CYGWIN__)
++#if !defined(WIN32) && !defined(__CYGWIN__) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	if (stat_buf.st_mode & PG_MODE_MASK_GROUP)
+ 		ereport(FATAL,
+ 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+@@ -383,7 +383,7 @@ checkDataDir(void)
+ 	 * Suppress when on Windows, because there may not be proper support for
+ 	 * Unix-y file permissions.
+ 	 */
+-#if !defined(WIN32) && !defined(__CYGWIN__)
++#if !defined(WIN32) && !defined(__CYGWIN__) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	SetDataDirectoryCreatePerm(stat_buf.st_mode);
+ 
+ 	umask(pg_mode_mask);
+@@ -1235,7 +1235,13 @@ CreateLockFile(const char *filename, bool amPostmaster,
+ 		 * Think not to make the file protection weaker than 0600/0640.  See
+ 		 * comments below.
+ 		 */
++
++#if defined(__wasi__)
++printf("# 1228: CreateLockFile(%s) w+ (forced)\n", filename);
++		fd = fileno(fopen(filename, "w+"));
++#else
+ 		fd = open(filename, O_RDWR | O_CREAT | O_EXCL, pg_file_create_mode);
++#endif
+ 		if (fd >= 0)
+ 			break;				/* Success; exit the retry loop */
+ 
+diff --git a/src/backend/utils/init/postinit.c b/src/backend/utils/init/postinit.c
+index 8b6ea195ecade5acaa5e5f514c2b6fcce32673df..3b05eb36cd55acfea1d2068e5056ca1864dcc5c2 100644
+--- a/src/backend/utils/init/postinit.c
++++ b/src/backend/utils/init/postinit.c
+@@ -13,6 +13,7 @@
+  *
+  *-------------------------------------------------------------------------
+  */
++#define PG_POSTINIT
+ #include "postgres.h"
+ 
+ #include <ctype.h>
+@@ -719,6 +720,7 @@ BaseInit(void)
+  *		Be very careful with the order of calls in the InitPostgres function.
+  * --------------------------------
+  */
++
+ void
+ InitPostgres(const char *in_dbname, Oid dboid,
+ 			 const char *username, Oid useroid,
+@@ -733,6 +735,10 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 
+ 	elog(DEBUG3, "InitPostgres");
+ 
++#ifdef __EMSCRIPTEN__
++	ConnectionWarningsEmitted = false;
++#endif
++
+ 	/*
+ 	 * Add my PGPROC struct to the ProcArray.
+ 	 *
+@@ -919,8 +925,18 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 	}
+ 	else if (!IsUnderPostmaster)
+ 	{
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++if (!strcmp( username , WASM_USERNAME )) {
++#endif
+ 		InitializeSessionUserIdStandalone();
+ 		am_superuser = true;
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++} else {
++        //puts("# 894: switching session id");
++        InitializeSessionUserId(username, InvalidOid, false);
++		am_superuser = superuser();
++}
++#endif
+ 		if (!ThereIsAtLeastOneRole())
+ 			ereport(WARNING,
+ 					(errcode(ERRCODE_UNDEFINED_OBJECT),
+@@ -1291,6 +1307,32 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 	EmitConnectionWarnings();
+ }
+ 
++/* ========================================================================*/
++/*
++void
++ReInitPostgres(const char *in_dbname, Oid dboid,
++			 const char *username, Oid useroid,
++			 bool load_session_libraries,
++			 bool override_allow_connections,
++			 char *out_dbname)
++{
++    puts("ReInitPostgres:Begin");
++    InitPostgres(in_dbname, dboid, username, useroid, load_session_libraries, override_allow_connections, out_dbname);
++    puts("ReInitPostgres:End");
++}
++*/
++/* ========================================================================*/
++
++
++
++
++
++
++
++
++
++
++
+ /*
+  * Process any command-line switches and any additional GUC variable
+  * settings passed in the startup packet.
+@@ -1397,14 +1439,15 @@ process_settings(Oid databaseid, Oid roleid)
+ static void
+ ShutdownPostgres(int code, Datum arg)
+ {
++puts("# 1348: " __FILE__);
+ 	/* Make sure we've killed any active transaction */
+ 	AbortOutOfAnyTransaction();
+-
+ 	/*
+ 	 * User locks are not released by transaction end, so be sure to release
+ 	 * them explicitly.
+ 	 */
+ 	LockReleaseAll(USER_LOCKMETHOD, true);
++puts("# 1356: " __FILE__);
+ }
+ 
+ 
+diff --git a/src/backend/utils/misc/guc.c b/src/backend/utils/misc/guc.c
+index 230bff2e12cea6aa02cb723203231b05591169b5..66d30f8e002357902f4c97438f338e64b8ce2083 100644
+--- a/src/backend/utils/misc/guc.c
++++ b/src/backend/utils/misc/guc.c
+@@ -1731,7 +1731,7 @@ SelectConfigFiles(const char *userDoption, const char *progname)
+ 	 * data_directory parameter is picked up to determine the data directory,
+ 	 * so that we can read the PG_AUTOCONF_FILENAME file next time.
+ 	 */
+-	ProcessConfigFile(PGC_POSTMASTER);
++
+ 
+ 	/*
+ 	 * If the data_directory GUC variable has been set, use that as DataDir;
+@@ -1772,7 +1772,7 @@ SelectConfigFiles(const char *userDoption, const char *progname)
+ 	 * since we have to determine the DataDir before we can find the autoconf
+ 	 * file, the alternatives seem worse.)
+ 	 */
+-	ProcessConfigFile(PGC_POSTMASTER);
++
+ 
+ 	/*
+ 	 * If timezone_abbreviations wasn't set in the configuration file, install
+@@ -2565,6 +2565,7 @@ ReportGUCOption(struct config_generic *record)
+ 				pfree(conv);
+ 		}
+ 
++#ifndef __EMSCRIPTEN__
+ 		/*
+ 		 * We need a long-lifespan copy.  First save the value, then warn if
+ 		 * its conversion has failed (a WARNING conversion could itself fail).
+@@ -2573,6 +2574,7 @@ ReportGUCOption(struct config_generic *record)
+ 		 */
+ 		guc_free(record->last_reported);
+ 		record->last_reported = guc_strdup(LOG, val);
++#endif
+ 
+ 		if (conv == NULL)
+ 			ereport(WARNING,
+diff --git a/src/backend/utils/misc/timeout.c b/src/backend/utils/misc/timeout.c
+index ddba5dc607c86820ce770edee329af8970e3c56d..3805bc90180ffeab1ec07736a0c1a388ee3f8751 100644
+--- a/src/backend/utils/misc/timeout.c
++++ b/src/backend/utils/misc/timeout.c
+@@ -110,10 +110,20 @@ find_active_timeout(TimeoutId id)
+  * Insert specified timeout reason into the list of active timeouts
+  * at the given index.
+  */
++
++bool insert_timeout_warned = false;
+ static void
+ insert_timeout(TimeoutId id, int index)
+ {
+ 	int			i;
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++    if (!insert_timeout_warned) //(index<0)
++    {
++        insert_timeout_warned = true;
++        fprintf(stderr, "# 117(FATAL): insert_timeout(TimeoutId id=%d, int index=%d): " __FILE__ "\n", id, index);
++    }
++    return;
++#endif
+ 
+ 	if (index < 0 || index > num_active_timeouts)
+ 		elog(FATAL, "timeout index %d out of range 0..%d", index,
+@@ -128,6 +138,7 @@ insert_timeout(TimeoutId id, int index)
+ 	active_timeouts[index] = &all_timeouts[id];
+ 
+ 	num_active_timeouts++;
++
+ }
+ 
+ /*
+@@ -209,6 +220,10 @@ enable_timeout(TimeoutId id, TimestampTz now, TimestampTz fin_time,
+ static void
+ schedule_alarm(TimestampTz now)
+ {
++#if defined(__wasi__)
++    puts("# 224: schedule_alarm(TimestampTz now)");
++    (void)signal_due_at;
++#else
+ 	if (num_active_timeouts > 0)
+ 	{
+ 		struct itimerval timeval;
+@@ -347,6 +362,7 @@ schedule_alarm(TimestampTz now)
+ 			elog(FATAL, "could not enable SIGALRM timer: %m");
+ 		}
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/src/bin/initdb/Makefile b/src/bin/initdb/Makefile
+index 21b755025ad614dd7d8f9c7b4d32626cb314fb20..1d1b4473f107fea01dad5571442dd01beeb84dba 100644
+--- a/src/bin/initdb/Makefile
++++ b/src/bin/initdb/Makefile
+@@ -47,16 +47,25 @@ localtime.c: % : $(top_srcdir)/src/timezone/%
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) initdb$(X) '$(DESTDIR)$(bindir)/initdb$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) initdb.wasm '$(DESTDIR)$(bindir)/initdb.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/initdb$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/initdb.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f initdb$(X) $(OBJS) localtime.c
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f initdb.wasm
++endif
+ 
+ # ensure that changes in datadir propagate into object file
+ initdb.o: initdb.c $(top_builddir)/src/Makefile.global
+diff --git a/src/bin/initdb/initdb.c b/src/bin/initdb/initdb.c
+index 74cae32ae9f17bbd1094fd3398128ac7c57e53f3..7cbf14f79230656a65305013d12d54252b3b930b 100644
+--- a/src/bin/initdb/initdb.c
++++ b/src/bin/initdb/initdb.c
+@@ -172,7 +172,11 @@ static bool sync_data_files = true;
+ 
+ 
+ /* internal vars */
++#if !defined(PGL_MAIN)
+ static const char *progname;
++#else
++#   define dynamic_shared_memory_type initdb_dynamic_shared_memory_type
++#endif
+ static int	encodingid;
+ static char *bki_file;
+ static char *hba_file;
+@@ -807,6 +811,7 @@ cleanup_directories_atexit(void)
+ static char *
+ get_id(void)
+ {
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ 	const char *username;
+ 
+ #ifndef WIN32
+@@ -821,6 +826,10 @@ get_id(void)
+ 	username = get_user_name_or_exit(progname);
+ 
+ 	return pg_strdup(username);
++#else
++    setenv("PGUSER", WASM_USERNAME, 0);
++    return pg_strdup(getenv("PGUSER"));
++#endif /* wasm */
+ }
+ 
+ static char *
+@@ -1070,6 +1079,9 @@ set_null_conf(void)
+ static const char *
+ choose_dsm_implementation(void)
+ {
++#if defined(__wasi__) || defined(__EMSCRIPTEN__)
++    return "posix";
++#endif
+ #if defined(HAVE_SHM_OPEN) && !defined(__sun__)
+ 	int			ntries = 10;
+ 	pg_prng_state prng_state;
+@@ -1247,7 +1259,14 @@ test_specific_config_settings(int test_conns, int test_av_slots, int test_buffs)
+ 					  DEVNULL, DEVNULL);
+ 
+ 	fflush(NULL);
++	#if defined(__EMSCRIPTEN__)
++	// emscripten supports (some?) syscalls, but that's not actually what we want, because we want to remain inside the wasm sandbox
++	// so just return a dummy value until we decide how to handle syscalls.
++	// TODO: https://github.com/electric-sql/pglite/issues/798
++	status = 123;
++	#else
+ 	status = system(cmd.data);
++	#endif // #if defined(__EMSCRIPTEN__)
+ 
+ 	termPQExpBuffer(&cmd);
+ 
+@@ -1628,10 +1647,8 @@ bootstrap_template1(void)
+ 	}
+ 
+ 	PG_CMD_CLOSE();
+-
+-	termPQExpBuffer(&cmd);
++    termPQExpBuffer(&cmd);
+ 	free(bki_lines);
+-
+ 	check_ok();
+ }
+ 
+@@ -1731,16 +1748,16 @@ static void
+ setup_run_file(FILE *cmdfd, const char *filename)
+ {
+ 	char	  **lines;
+-
++int count=0;
+ 	lines = readfile(filename);
+-
+ 	for (char **line = lines; *line != NULL; line++)
+ 	{
+ 		PG_CMD_PUTS(*line);
+ 		free(*line);
++        count ++ ;
+ 	}
+-
+ 	PG_CMD_PUTS("\n\n");
++fprintf(stderr, "# 1733: --------------------------------- added %s, %d lines\n", filename, count);
+ 
+ 	free(lines);
+ }
+@@ -2666,8 +2683,13 @@ setup_bin_paths(const char *argv0)
+ 			strlcpy(full_path, progname, sizeof(full_path));
+ 
+ 		if (ret == -1)
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++			printf("# WARNING: program \"%s\" is needed by %s but was not found in the same directory as \"%s\"\n",
++					 "postgres", progname, full_path);
++#else
+ 			pg_fatal("program \"%s\" is needed by %s but was not found in the same directory as \"%s\"",
+ 					 "postgres", progname, full_path);
++#endif // wasm
+ 		else
+ 			pg_fatal("program \"%s\" was found by \"%s\" but was not the same version as %s",
+ 					 "postgres", full_path, progname);
+@@ -3162,10 +3184,49 @@ initialize_data_directory(void)
+ 	check_ok();
+ }
+ 
++/* pglite entry point */
++#if defined(PGL_INITDB_MAIN)
++extern void MemoryContextInit(void);
++extern volatile char *PREFIX;
++extern volatile char *PGDATA;
++extern char tmpstr[];
++char * strcat_alloc(const char *head, const char *tail);
++void strconcat(char*p, const char *head, const char *tail);
++
+ 
+ int
+-main(int argc, char *argv[])
+-{
++pgl_initdb_main() {
++    char *pwfile = NULL;
++    char *pgdata = NULL;
++
++    strconcat(tmpstr, "--pwfile=", PREFIX);
++    pwfile = strcat_alloc(tmpstr, "/password");
++
++
++    strconcat(tmpstr, "--pwfile=", PREFIX);
++    pgdata = strcat_alloc("--pgdata=", PGDATA);
++
++    char *argv[] = {
++        strcat_alloc(PREFIX,"/bin/initdb"),
++    //    "--no-clean",
++        "--wal-segsize=1",
++        "--allow-group-access", "--no-sync",
++        "-E", "UTF8",
++    "--locale=C.UTF-8", "--locale-provider=libc",
++//    "--builtin-locale=en_US.UTF-8", "--locale-provider=builtin",
++//    "--locale-provider=icu", "--icu-locale=en-US", "--locale-provider=icu",
++        "-U", WASM_USERNAME, pwfile,  //"--pwfile=" WASM_PREFIX "/password",
++        pgdata, // "--pgdata=" WASM_PREFIX "/base",
++        NULL
++    };
++
++    int argc = sizeof(argv) / sizeof(char*) - 1;
++
++
++#else
++int
++main(int argc, char *argv[]) {
++#endif
+ 	static struct option long_options[] = {
+ 		{"pgdata", required_argument, NULL, 'D'},
+ 		{"encoding", required_argument, NULL, 'E'},
+@@ -3227,9 +3288,15 @@ main(int argc, char *argv[])
+ 	 * POSIX says we must do this before any other usage of these files.
+ 	 */
+ 	setvbuf(stdout, NULL, PG_IOLBF, 0);
+-
++#if defined(PGL_INITDB_MAIN)
++    progname = get_progname(argv[0]);
++printf("# 3245:" __FILE__ " calling pg_initdb_main for %s\n", progname);
++    MemoryContextInit();
++    pg_logging_init(progname);
++#else
+ 	pg_logging_init(argv[0]);
+ 	progname = get_progname(argv[0]);
++#endif
+ 	set_pglocale_pgservice(argv[0], PG_TEXTDOMAIN("initdb"));
+ 
+ 	if (argc > 1)
+@@ -3441,7 +3508,10 @@ main(int argc, char *argv[])
+ 	if (icu_rules && locale_provider != COLLPROVIDER_ICU)
+ 		pg_fatal("%s cannot be specified unless locale provider \"%s\" is chosen",
+ 				 "--icu-rules", "icu");
+-
++#if defined(__wasi__) || defined(__EMSCRIPTEN__)
++#pragma message "#TODO: atexit(cleanup_directories_atexit)"
++PDEBUG("# 3472:"__FILE__ "#TODO: atexit(cleanup_directories_atexit)");
++#endif
+ 	atexit(cleanup_directories_atexit);
+ 
+ 	/* If we only need to sync, just do it and exit */
+@@ -3477,9 +3547,7 @@ main(int argc, char *argv[])
+ 	get_restricted_token();
+ 
+ 	setup_pgdata();
+-
+ 	setup_bin_paths(argv[0]);
+-
+ 	effective_user = get_id();
+ 	if (!username)
+ 		username = effective_user;
+@@ -3511,7 +3579,7 @@ main(int argc, char *argv[])
+ 		get_su_pwd();
+ 
+ 	printf("\n");
+-
++puts("# 3527:" __FILE__);
+ 	initialize_data_directory();
+ 
+ 	if (do_sync)
+@@ -3567,7 +3635,6 @@ main(int argc, char *argv[])
+ 		destroyPQExpBuffer(start_db_cmd);
+ 	}
+ 
+-
+ 	success = true;
+ 	return 0;
+ }
+diff --git a/src/common/exec.c b/src/common/exec.c
+index 2881aa92ca61e07428157d0ea0bfc3466208ab28..56ea62bcd0900c49e097268f6153160c8086d229 100644
+--- a/src/common/exec.c
++++ b/src/common/exec.c
+@@ -22,7 +22,7 @@
+  * This should be harmless everywhere else.
+  */
+ #define _DARWIN_BETTER_REALPATH
+-
++#define PG_EXEC
+ #ifndef FRONTEND
+ #include "postgres.h"
+ #else
+diff --git a/src/common/logging.c b/src/common/logging.c
+index 8561e292be44e8f1e43a70c5d1f139d3cac556fd..0d4c46392d00ca703c387809d1a24e857985f633 100644
+--- a/src/common/logging.c
++++ b/src/common/logging.c
+@@ -19,8 +19,9 @@
+ #include "common/logging.h"
+ 
+ enum pg_log_level __pg_log_level;
+-
++#if !defined(PGL_MAIN)
+ static const char *progname;
++#endif
+ static int	log_flags;
+ 
+ static void (*log_pre_callback) (void);
+diff --git a/src/common/pg_get_line.c b/src/common/pg_get_line.c
+index 5cece9f93959dc8c2670ca7bcdb61227b32268ef..60812afbc9bfbb97a48892d57e09a3ed34de8084 100644
+--- a/src/common/pg_get_line.c
++++ b/src/common/pg_get_line.c
+@@ -125,7 +125,7 @@ pg_get_line_append(FILE *stream, StringInfo buf,
+ 				   PromptInterruptContext *prompt_ctx)
+ {
+ 	int			orig_len = buf->len;
+-
++#if !defined(__wasi__)
+ 	if (prompt_ctx && sigsetjmp(*((sigjmp_buf *) prompt_ctx->jmpbuf), 1) != 0)
+ 	{
+ 		/* Got here with longjmp */
+@@ -135,7 +135,7 @@ pg_get_line_append(FILE *stream, StringInfo buf,
+ 		buf->data[orig_len] = '\0';
+ 		return false;
+ 	}
+-
++#endif
+ 	/* Loop until newline or EOF/error */
+ 	for (;;)
+ 	{
+diff --git a/src/include/bootstrap/bootstrap.h b/src/include/bootstrap/bootstrap.h
+index 165eb03de2ea622f646ed19c83e9fe04780bdb7a..61a9357961a3d268ff51edb1aaf841858d3e16cc 100644
+--- a/src/include/bootstrap/bootstrap.h
++++ b/src/include/bootstrap/bootstrap.h
+@@ -34,7 +34,11 @@ extern PGDLLIMPORT Form_pg_attribute attrtypes[MAXATTR];
+ extern PGDLLIMPORT int numattr;
+ 
+ 
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++    int BootstrapModeMain(int argc, char *argv[], bool check_only);
++#else
+ pg_noreturn extern void BootstrapModeMain(int argc, char *argv[], bool check_only);
++#endif
+ 
+ extern void closerel(char *relname);
+ extern void boot_openrel(char *relname);
+diff --git a/src/include/c.h b/src/include/c.h
+index 453e1aa3ed03b1fe6960cc36b7422fe0ce218396..41ca4e7b477562b503ee10aa824c648d051abd76 100644
+--- a/src/include/c.h
++++ b/src/include/c.h
+@@ -156,6 +156,8 @@ extern "C++"
+ #ifndef __sparc__
+ #define __sparc__ 1
+ #endif
++#elif defined(__wasm__)
++/* no work */
+ #elif defined(__i386__) || defined (__i386) || defined(_M_IX86)
+ #ifndef __i386__
+ #define __i386__ 1
+diff --git a/src/include/common/file_utils.h b/src/include/common/file_utils.h
+index d6415424b602c89e983cc1c60e81cc3ed8626c82..b0ec801a3a3ae9f0efa6bad21ca41d38fc336979 100644
+--- a/src/include/common/file_utils.h
++++ b/src/include/common/file_utils.h
+@@ -34,11 +34,15 @@ struct iovec;					/* avoid including port/pg_iovec.h here */
+ 
+ #ifdef FRONTEND
+ extern int	pre_sync_fname(const char *fname, bool isdir);
++#if !defined(fsync_fname)
+ extern int	fsync_fname(const char *fname, bool isdir);
++#endif /* src/include/storage/fd.h */
+ extern void sync_pgdata(const char *pg_data, int serverVersion,
+ 						DataDirSyncMethod sync_method, bool sync_data_files);
+ extern void sync_dir_recurse(const char *dir, DataDirSyncMethod sync_method);
++#if !defined(durable_rename)
+ extern int	durable_rename(const char *oldfile, const char *newfile);
++#endif /* src/include/storage/fd.h */
+ extern int	fsync_parent_path(const char *fname);
+ #endif
+ 
+diff --git a/src/include/fmgr.h b/src/include/fmgr.h
+index b5a95e7507a4d1359a95357f20cee9752df89b42..535be1ff71362b731500952026473672f603fccc 100644
+--- a/src/include/fmgr.h
++++ b/src/include/fmgr.h
+@@ -568,7 +568,10 @@ PG_MAGIC_FUNCTION_NAME(void) \
+ 	return &Pg_magic_data; \
+ } \
+ extern int no_such_variable
+-
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
++#undef PG_MODULE_MAGIC
++#define PG_MODULE_MAGIC
++#endif
+ 
+ /*-------------------------------------------------------------------------
+  *		Support routines and macros for callers of fmgr-compatible functions
+diff --git a/src/include/port/emscripten.h b/src/include/port/emscripten.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fbb634171f6ba855324929de97b6a566cd3208cc
+--- /dev/null
++++ b/src/include/port/emscripten.h
+@@ -0,0 +1,13 @@
++/* src/include/port/{wasi/emscripten}.h */
++
++#ifndef I_WASM
++#define I_WASM
++
++#include "port/wasm_common.h"
++
++
++#define BOOT_END_MARK "build indices"
++#define FD_BUFFER_MAX 16384
++
++
++#endif // I_WASM
+diff --git a/src/include/port/pg_debug.h b/src/include/port/pg_debug.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..73da07ddb9747d97a31e7916683f8ccc54877114
+--- /dev/null
++++ b/src/include/port/pg_debug.h
+@@ -0,0 +1,8 @@
++#ifndef I_PGDEBUG
++#define I_PGDEBUG
++#define WASM_USERNAME "postgres"
++#define PDEBUG(string)
++#define JSDEBUG(string)
++#define ADEBUG(string)
++#define PGDEBUG 0
++#endif
+diff --git a/src/include/port/pg_pthread.h b/src/include/port/pg_pthread.h
+index 4dbb3c8a52f1190e27990399f91eb0e7357f4466..b737759c791cb0c08fe23e369b350bd7a15222e5 100644
+--- a/src/include/port/pg_pthread.h
++++ b/src/include/port/pg_pthread.h
+@@ -20,7 +20,7 @@
+ #ifndef PTHREAD_BARRIER_SERIAL_THREAD
+ #define PTHREAD_BARRIER_SERIAL_THREAD (-1)
+ #endif
+-
++#if !defined(__wasi__)
+ typedef struct pg_pthread_barrier
+ {
+ 	bool		sense;			/* we only need a one bit phase */
+@@ -29,10 +29,12 @@ typedef struct pg_pthread_barrier
+ 	pthread_mutex_t mutex;
+ 	pthread_cond_t cond;
+ } pthread_barrier_t;
+-
+ extern int	pthread_barrier_init(pthread_barrier_t *barrier,
+ 								 const void *attr,
+ 								 int count);
++#else
++    extern int pthread_barrier_init(pthread_barrier_t *__restrict, const pthread_barrierattr_t *__restrict, unsigned);
++#endif
+ extern int	pthread_barrier_wait(pthread_barrier_t *barrier);
+ extern int	pthread_barrier_destroy(pthread_barrier_t *barrier);
+ 
+diff --git a/src/include/port/wasm_common.h b/src/include/port/wasm_common.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..12b1e8f2d2274ab806464a304b95e19ceb2665af
+--- /dev/null
++++ b/src/include/port/wasm_common.h
+@@ -0,0 +1,218 @@
++#pragma once
++
++#include <stdio.h> // for FILE
++
++#include <stdlib.h> // for abort
++
++#define WAIT_USE_POLL 1
++
++#define HAVE_LINUX_EIDRM_BUG
++/*
++ * Set the default wal_sync_method to fdatasync.  With recent Linux versions,
++ * xlogdefs.h's normal rules will prefer open_datasync, which (a) doesn't
++ * perform better and (b) causes outright failures on ext4 data=journal
++ * filesystems, because those don't support O_DIRECT.
++ */
++#define PLATFORM_DEFAULT_WAL_SYNC_METHOD	WAL_SYNC_METHOD_FDATASYNC
++
++// force the name used with --single
++#if !defined(WASM_USERNAME)
++#define WASM_USERNAME "postgres"
++#endif
++
++
++
++/* --------------- how to configure those when installed ? ---------------- */
++
++// socket emulation via file, need to go in PGDATA for nodefs mount in web mode
++#define PGS_ILOCK "/tmp/pglite/base/.s.PGSQL.5432.lock.in"
++#define PGS_IN    "/tmp/pglite/base/.s.PGSQL.5432.in"
++#define PGS_OLOCK "/tmp/pglite/base/.s.PGSQL.5432.lock.out"
++#define PGS_OUT   "/tmp/pglite/base/.s.PGSQL.5432.out"
++
++
++
++#if defined(PG_PREFIX)
++#define em_xstr(s) em_str(s)
++#define em_str(s) #s
++#   define WASM_PREFIX em_xstr(PG_PREFIX)
++#   define PG_MAIN_INCLUDE em_xstr(PATCH_MAIN)
++#   define PG_PLUGIN_INCLUDE em_xstr(PATCH_PLUGIN
++#   undef PG_PREFIX
++#else
++#   define WASM_PREFIX "/pgdata"
++#   define PG_MAIN_INCLUDE "/pgdata/pg_main.c"
++#   define PG_PLUGIN_INCLUDE "/pgdata/pg_plugin.h"
++#endif
++
++#include "port/pg_debug.h"
++
++// #define COPY_INTERNAL
++#define COPY_OFF
++#define PGDLLIMPORT
++#define PG_FORCE_DISABLE_INLINE
++
++
++#define WASM_PGOPTS \
++        "-c", "log_checkpoints=false",\
++        "-c", "search_path=pg_catalog",\
++        "-c", "exit_on_error=true",\
++        "-c", "ignore_invalid_pages=on",\
++        "-c", "temp_buffers=8MB",\
++        "-c", "work_mem=4MB",\
++        "-c", "fsync=on",\
++        "-c", "synchronous_commit=on",\
++        "-c", "wal_buffers=4MB",\
++        "-c", "min_wal_size=80MB",\
++        "-c", "shared_buffers=128MB"
++
++// we want client and server in the same lib for now.
++#if defined(PG_INITDB) && defined(PG_MAIN)
++extern const char *progname;
++#endif
++
++#include <stdbool.h>
++extern int	pg_char_to_encoding_private(const char *name);
++extern const char *pg_encoding_to_char_private(int encoding);
++extern int	pg_valid_server_encoding_id_private(int encoding);
++
++
++#if defined(pg_char_to_encoding)
++#undef pg_char_to_encoding
++#endif
++#define pg_char_to_encoding(encoding) pg_char_to_encoding_private(encoding)
++
++#if defined(pg_encoding_to_char)
++#undef pg_encoding_to_char
++#endif
++#define pg_encoding_to_char(encoding) pg_encoding_to_char_private(encoding)
++
++#if defined(pg_valid_server_encoding_id)
++#undef pg_valid_server_encoding_id
++#endif
++#define pg_valid_server_encoding_id(encoding) pg_valid_server_encoding_id_private(encoding)
++
++
++/*
++ * 'proc_exit' is a wasi system call, so change its name everywhere.
++ */
++
++#define proc_exit(arg) pg_proc_exit(arg)
++
++extern int pgl_pclose(FILE *stream);
++
++/*
++ * OpenPipeStream : another kind of pipe open in fd.c
++ * known to try "locale -a" from collationcmds.c when in initdb.
++ *
++ */
++#if defined(PG_FD)
++#include <string.h>  // strlen
++#include <unistd.h> // access+F_OK
++#include <stdio.h> // FILE+fprintf
++
++FILE *wasm_OpenPipeStream(const char *command, const char *mode);
++FILE *
++wasm_OpenPipeStream(const char *command, const char *mode) {
++
++    FILE *result = NULL;
++    const char *prefix = getenv("PGSYSCONFDIR");
++    const char *locale = "/locale";
++    char *localefile = malloc( strlen(prefix) + strlen(locale) + 1 );
++    localefile = strcat(prefix,locale);
++#if PGDEBUG
++    fprintf(stderr, "# 232:%s: OpenPipeStream(command=%s, mode=%s)\n#\tredirected to %s\n", __FILE__, command, mode, localefile);
++#endif
++    if (localefile) {
++        if (access(localefile, F_OK) != 0) {
++            FILE *fakeloc = fopen(localefile, "w");
++            {
++                const char* encoding = getenv("PGCLIENTENCODING");
++                fprintf(fakeloc, "C\nC.%s\nPOSIX\n%s\n", encoding, encoding);
++            }
++            if (fakeloc)
++                fclose(fakeloc);
++        }
++        result = fopen(localefile, "r");
++        free(localefile);
++    }
++
++    return result;
++}
++
++#else
++#   define OpenPipeStream(cmd, mode) wasm_OpenPipeStream(cmd, mode)
++#endif
++
++
++
++
++
++
++/*
++ *  handle pg_shmem.c special case
++ */
++
++#if defined(PG_SHMEM)
++#include <stdio.h>  // print
++#include <stdlib.h> // malloc
++#include <unistd.h> // SC_
++#include <sys/shm.h>
++#include <sys/stat.h>
++
++/*
++ * Shared memory control operation.
++ */
++
++//extern int shmctl (int __shmid, int __cmd, struct shmid_ds *__buf);
++
++int
++shmctl (int __shmid, int __cmd, struct shmid_ds *__buf) {
++	printf("FIXME: int shmctl (int __shmid=%d, int __cmd=%d, struct shmid_ds *__buf=%p)\n", __shmid, __cmd, __buf);
++	return 0;
++}
++
++
++volatile void *FAKE_SHM ;
++volatile key_t FAKE_KEY = 0;
++
++/* Get shared memory segment.  */
++// extern int shmget (key_t __key, size_t __size, int __shmflg);
++int
++shmget (key_t __key, size_t __size, int __shmflg) {
++	printf("# FIXING: int shmget (key_t __key=%d, size_t __size=%zu, int __shmflg=%d) pagesize default=%d\n", __key, __size, __shmflg, getpagesize());
++    if (!FAKE_KEY) {
++    	FAKE_SHM =  malloc(__size);
++        FAKE_KEY = 666;
++        return (int)FAKE_KEY;
++    } else {
++    	printf("# ERROR: int shmget (key_t __key=%d, size_t __size=%zu, int __shmflg=%d)\n", __key, __size, __shmflg);
++        //abort();
++        return (int)FAKE_KEY;
++    }
++	return -1;
++}
++
++/* Attach shared memory segment.  */
++// extern void *shmat (int __shmid, const void *__shmaddr, int __shmflg);
++void *shmat (int __shmid, const void *__shmaddr, int __shmflg) {
++	printf("# FIXING: void *shmat (int __shmid=%d, const void *__shmaddr=%p, int __shmflg=%d)\n", __shmid, __shmaddr, __shmflg);
++	if (__shmid==666) {
++		return (void *)FAKE_SHM;
++    } else {
++    	printf("# ERROR: void *shmat (int __shmid=%d, const void *__shmaddr=%p, int __shmflg=%d)\n", __shmid, __shmaddr, __shmflg);
++        abort();
++    }
++	return NULL;
++}
++
++/* Detach shared memory segment.  */
++// extern int shmdt (const void *__shmaddr);
++int
++shmdt (const void *__shmaddr) {
++	puts("# FIXME: int shmdt (const void *__shmaddr)");
++	return 0;
++}
++
++
++#endif // PG_SHMEM
+diff --git a/src/include/storage/dsm_impl.h b/src/include/storage/dsm_impl.h
+index 299a198998752f407c2e48134795de67494fb660..1d1ebb7d22bd8747012c3094094a4407619bf2ea 100644
+--- a/src/include/storage/dsm_impl.h
++++ b/src/include/storage/dsm_impl.h
+@@ -23,20 +23,49 @@
+  * Determine which dynamic shared memory implementations will be supported
+  * on this platform, and which one will be the default.
+  */
++#if 0 // defined(__wasi__) || defined(__EMSCRIPTEN__)
++    #define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_SYSV
++    #define USE_DSM_SYSV
++    extern PGDLLIMPORT int dynamic_shared_memory_type;
++    extern PGDLLIMPORT int min_dynamic_shared_memory;
++    #define PG_DYNSHMEM_DIR					"/tmp/pglite"
++    #define PG_DYNSHMEM_MMAP_FILE_PREFIX	"mmap."
++
++#elif 0 // defined(__wasi__) || defined(__EMSCRIPTEN__)
++    #define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_MMAP
++    #define USE_DSM_MMAP
++    extern PGDLLIMPORT int dynamic_shared_memory_type;
++    extern PGDLLIMPORT int min_dynamic_shared_memory;
++    #define PG_DYNSHMEM_DIR					"/tmp/pglite"
++    #define PG_DYNSHMEM_MMAP_FILE_PREFIX	"mmap."
++
++#elif defined(__wasi__) || defined(__EMSCRIPTEN__)
++    #define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_POSIX
++    #define USE_DSM_POSIX
++    extern PGDLLIMPORT int dynamic_shared_memory_type;
++    extern PGDLLIMPORT int min_dynamic_shared_memory;
++    #define PG_DYNSHMEM_DIR					"/tmp/pglite"
++    #define PG_DYNSHMEM_MMAP_FILE_PREFIX	"mmap."
++
++#else
++
+ #ifdef WIN32
+-#define USE_DSM_WINDOWS
+-#define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_WINDOWS
++#   define USE_DSM_WINDOWS
++#   define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_WINDOWS
+ #else
+-#ifdef HAVE_SHM_OPEN
+-#define USE_DSM_POSIX
+-#define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_POSIX
+-#endif
+-#define USE_DSM_SYSV
+-#ifndef DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE
+-#define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_SYSV
+-#endif
++#   ifdef HAVE_SHM_OPEN
++#       define USE_DSM_POSIX
++#       define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_POSIX
++#   endif
++#   define USE_DSM_SYSV
++#   ifndef DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE
++#       define DEFAULT_DYNAMIC_SHARED_MEMORY_TYPE		DSM_IMPL_SYSV
++#   endif
+ #define USE_DSM_MMAP
+-#endif
++
++#endif /* defined(__wasi__) || defined(__EMSCRIPTEN__) */
++
++
+ 
+ /* GUC. */
+ extern PGDLLIMPORT int dynamic_shared_memory_type;
+@@ -50,7 +79,7 @@ extern PGDLLIMPORT int min_dynamic_shared_memory;
+  */
+ #define PG_DYNSHMEM_DIR					"pg_dynshmem"
+ #define PG_DYNSHMEM_MMAP_FILE_PREFIX	"mmap."
+-
++#endif
+ /* A "name" for a dynamic shared memory segment. */
+ typedef uint32 dsm_handle;
+ 
+diff --git a/src/include/storage/fd.h b/src/include/storage/fd.h
+index 8ac466fd3469af2498163bee631b7444d702af57..b2c5b5bdfba8d813a00765cf6e9f497e622f75e0 100644
+--- a/src/include/storage/fd.h
++++ b/src/include/storage/fd.h
+@@ -214,13 +214,20 @@ extern int	pg_fdatasync(int fd);
+ extern bool pg_file_exists(const char *name);
+ extern void pg_flush_data(int fd, pgoff_t offset, pgoff_t nbytes);
+ extern int	pg_truncate(const char *path, pgoff_t length);
+-extern void fsync_fname(const char *fname, bool isdir);
++extern void fd_fsync_fname(const char *fname, bool isdir);
+ extern int	fsync_fname_ext(const char *fname, bool isdir, bool ignore_perm, int elevel);
+-extern int	durable_rename(const char *oldfile, const char *newfile, int elevel);
++
++/* extern int	durable_rename(const char *oldfile, const char *newfile, int elevel);
++ * does not mach ./src/common/file_utils.c
++ */
++extern int	fd_durable_rename(const char *oldfile, const char *newfile, int elevel);
+ extern int	durable_unlink(const char *fname, int elevel);
+ extern void SyncDataDirectory(void);
+ extern int	data_sync_elevel(int elevel);
+ 
++#define durable_rename(oldfile, newfile, elevel) fd_durable_rename(oldfile, newfile, elevel)
++#define fsync_fname(fname, isdir) fd_fsync_fname(fname, isdir)
++
+ static inline ssize_t
+ FileRead(File file, void *buffer, size_t amount, pgoff_t offset,
+ 		 uint32 wait_event_info)
+diff --git a/src/include/storage/ipc.h b/src/include/storage/ipc.h
+index b205b00e7a1ab954407f780390878b198b048cb0..daa91fca93e424ad0902e9e49cbf9d1e7fb85c9c 100644
+--- a/src/include/storage/ipc.h
++++ b/src/include/storage/ipc.h
+@@ -65,7 +65,11 @@ typedef void (*shmem_startup_hook_type) (void);
+ extern PGDLLIMPORT bool proc_exit_inprogress;
+ extern PGDLLIMPORT bool shmem_exit_inprogress;
+ 
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++extern void pg_proc_exit(int code);
++#else
+ pg_noreturn extern void proc_exit(int code);
++#endif
+ extern void shmem_exit(int code);
+ extern void on_proc_exit(pg_on_exit_callback function, Datum arg);
+ extern void on_shmem_exit(pg_on_exit_callback function, Datum arg);
+diff --git a/src/include/utils/palloc.h b/src/include/utils/palloc.h
+index 0c7452fe30df273fcfade35f995ea0257db55627..bc67d24b620c88807db44982337176c9079ec2c5 100644
+--- a/src/include/utils/palloc.h
++++ b/src/include/utils/palloc.h
+@@ -56,7 +56,9 @@ typedef struct MemoryContextCallback
+  * Avoid accessing it directly!  Instead, use MemoryContextSwitchTo()
+  * to change the setting.
+  */
++#if !defined(PG_EXTERN)
+ extern PGDLLIMPORT MemoryContext CurrentMemoryContext;
++#endif
+ 
+ /*
+  * Flags for MemoryContextAllocExtended.
+@@ -132,7 +134,7 @@ pg_nodiscard pg_attribute_returns_nonnull extern void *repalloc_huge(void *point
+  * it's necessary to hide the inline definition of MemoryContextSwitchTo in
+  * this scenario; hence the #ifndef FRONTEND.
+  */
+-
++#if !defined(PG_EXTERN)
+ #ifndef FRONTEND
+ static inline MemoryContext
+ MemoryContextSwitchTo(MemoryContext context)
+@@ -143,7 +145,8 @@ MemoryContextSwitchTo(MemoryContext context)
+ 	return old;
+ }
+ #endif							/* FRONTEND */
+-
++#else
++#endif
+ /* Registration of memory context reset/delete callbacks */
+ extern void MemoryContextRegisterResetCallback(MemoryContext context,
+ 											   MemoryContextCallback *cb);
+diff --git a/src/makefiles/Makefile.emscripten b/src/makefiles/Makefile.emscripten
+new file mode 100644
+index 0000000000000000000000000000000000000000..72e4c10a9fba41a8c6cbc93397f7db1b5600525d
+--- /dev/null
++++ b/src/makefiles/Makefile.emscripten
+@@ -0,0 +1,22 @@
++# Use --enable-new-dtags to generate DT_RUNPATH instead of DT_RPATH.
++# This allows LD_LIBRARY_PATH to still work when needed.
++rpath = 
++AROPT = crs
++
++# Rule for building a shared library from a single .o file
++%.so: %.o
++	$(CC) $(CFLAGS) $< $(LDFLAGS) $(LDFLAGS_SL) -shared -o $@
++# Use --enable-new-dtags to generate DT_RUNPATH instead of DT_RPATH.
++# This allows LD_LIBRARY_PATH to still work when needed.
++rpath = 
++AROPT = crs
++
++# Rule for building a shared library from a single .o file
++%.so: %.o
++	$(CC) $(CFLAGS) $< $(LDFLAGS) $(LDFLAGS_SL) -shared -o $@
++
++emscripten_include_dir := $(pkgincludedir)/emscripten
++emscripten_base_dir := $(emscripten_include_dir)/base
++emscripten_imports_dir := $(emscripten_base_dir)/imports
++emscripten_extension_dir := $(emscripten_include_dir)/extension
++emscripten_extension_imports_dir := $(emscripten_extension_dir)/imports
+\ No newline at end of file
+diff --git a/src/makefiles/pgxs.mk b/src/makefiles/pgxs.mk
+index 039cee3dfe5d97c08b51d24b917cc3a9de29ed52..99cf8ec39d06435a04d6d1100f9357bee3e0d43d 100644
+--- a/src/makefiles/pgxs.mk
++++ b/src/makefiles/pgxs.mk
+@@ -249,6 +249,12 @@ ifdef MODULES
+ ifeq ($(with_llvm), yes)
+ 	$(foreach mod, $(MODULES), $(call install_llvm_module,$(mod),$(mod).bc))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u *.o    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    *.o    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(emscripten_extension_imports_dir)/$(MODULES).imports'
++	rm -f undef.txt defs.txt
++endif # PORTNAME=emscripten
+ endif # MODULES
+ ifdef DOCS
+ ifdef docdir
+@@ -271,6 +277,12 @@ ifdef MODULE_big
+ ifeq ($(with_llvm), yes)
+ 	$(call install_llvm_module,$(MODULE_big),$(OBJS))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u $(OBJS)    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    $(OBJS)    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(emscripten_extension_imports_dir)/$(MODULE_big).imports'
++	rm -f undef.txt defs.txt
++endif # PORTNAME=emscripten
+ 
+ install: install-lib
+ endif # MODULE_big
+@@ -302,6 +314,9 @@ ifdef MODULE_big
+ installdirs: installdirs-lib
+ endif # MODULE_big
+ 
++ifeq ($(PORTNAME), emscripten)
++	$(MKDIR_P) '$(DESTDIR)$(emscripten_extension_imports_dir)'
++endif
+ 
+ uninstall:
+ ifneq (,$(EXTENSION))
+@@ -318,6 +333,9 @@ ifdef MODULES
+ ifeq ($(with_llvm), yes)
+ 	$(foreach mod, $(MODULES), $(call uninstall_llvm_module,$(mod)))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(MODULES).imports'
++endif
+ endif # MODULES
+ ifdef DOCS
+ 	rm -f $(addprefix '$(DESTDIR)$(docdir)/$(docmoduledir)'/, $(DOCS))
+@@ -340,6 +358,10 @@ ifeq ($(with_llvm), yes)
+ 	$(call uninstall_llvm_module,$(MODULE_big))
+ endif # with_llvm
+ 
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(MODULE_big).imports'
++endif
++
+ uninstall: uninstall-lib
+ endif # MODULE_big
+ 
+diff --git a/src/pl/plpgsql/src/Makefile b/src/pl/plpgsql/src/Makefile
+index 63cb96fae3efc9a2e2c546252819bed743a8b408..7bdf2cd3f1e5189553411ec8fee24a21e3cf38b5 100644
+--- a/src/pl/plpgsql/src/Makefile
++++ b/src/pl/plpgsql/src/Makefile
+@@ -53,11 +53,20 @@ install: all install-lib install-data install-headers
+ installdirs: installdirs-lib
+ 	$(MKDIR_P) '$(DESTDIR)$(datadir)/extension'
+ 	$(MKDIR_P) '$(DESTDIR)$(includedir_server)'
++ifeq ($(PORTNAME), emscripten)
++	$(MKDIR_P) '$(DESTDIR)$(emscripten_extension_imports_dir)'
++endif
+ 
+ uninstall: uninstall-lib uninstall-data uninstall-headers
+ 
+ install-data: installdirs
+ 	$(INSTALL_DATA) $(addprefix $(srcdir)/, $(DATA)) '$(DESTDIR)$(datadir)/extension/'
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u $(OBJS)    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    $(OBJS)    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(DESTDIR)$(emscripten_extension_imports_dir)/$(NAME).imports'
++	rm -f undef.txt defs.txt
++endif
+ 
+ # The plpgsql.h header file is needed by instrumentation plugins
+ install-headers: installdirs
+@@ -65,6 +74,9 @@ install-headers: installdirs
+ 
+ uninstall-data:
+ 	rm -f $(addprefix '$(DESTDIR)$(datadir)/extension'/, $(notdir $(DATA)))
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(NAME).imports'
++endif
+ 
+ uninstall-headers:
+ 	rm -f '$(DESTDIR)$(includedir_server)/plpgsql.h'
+diff --git a/src/port/getopt.c b/src/port/getopt.c
+index 2b9f957abc04413074e0062cf0d905e073445fe0..51e5947dd8962b88c4c9e221bb8e29a8e935c81b 100644
+--- a/src/port/getopt.c
++++ b/src/port/getopt.c
+@@ -63,8 +63,13 @@ char	   *optarg;				/* argument associated with option */
+  * (Internally, this means we must be sure to reset "active" before
+  * returning -1.)
+  */
++
+ int
++#if defined(__wasi__)
++sdk_getopt(int nargc, char *const *nargv, const char *ostr)
++#else
+ getopt(int nargc, char *const *nargv, const char *ostr)
++#endif
+ {
+ 	static bool active = false;
+ 	static pg_getopt_ctx ctx;
+diff --git a/src/port/getpeereid.c b/src/port/getpeereid.c
+index e1371171a038e0dbd415b337c9d276cf8c5797d4..3924e8d3b30e642ac0df937b778a6626609a313f 100644
+--- a/src/port/getpeereid.c
++++ b/src/port/getpeereid.c
+@@ -32,7 +32,11 @@
+ int
+ getpeereid(int sock, uid_t *uid, gid_t *gid)
+ {
+-#if defined(SO_PEERCRED)
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++	/* No implementation available on this platform */
++	errno = ENOSYS;
++	return -1;
++#elif defined(SO_PEERCRED)
+ 	/* Linux: use getsockopt(SO_PEERCRED) */
+ 	struct ucred peercred;
+ 	socklen_t	so_len = sizeof(peercred);
+diff --git a/src/port/pqsignal.c b/src/port/pqsignal.c
+index 414d671e39f6da8d0a2484ab5535661fd49668a8..43cca3ea9636683d1dc6b53db47f4fa2bb8bc492 100644
+--- a/src/port/pqsignal.c
++++ b/src/port/pqsignal.c
+@@ -218,3 +218,5 @@ pqsignal(int signo, pqsigfunc func)
+ 		Assert(false);			/* probably indicates coding error */
+ #endif
+ }
++
++
+diff --git a/src/port/pthread_barrier_wait.c b/src/port/pthread_barrier_wait.c
+index caa1b12aaf3f32c77b2d545eed1cf1f2c82f5d51..046d3c22844970ccd185bd76cc9e94bbb54d1047 100644
+--- a/src/port/pthread_barrier_wait.c
++++ b/src/port/pthread_barrier_wait.c
+@@ -14,7 +14,7 @@
+ #include "c.h"
+ 
+ #include "port/pg_pthread.h"
+-
++#if !defined(__wasi__)
+ int
+ pthread_barrier_init(pthread_barrier_t *barrier, const void *attr, int count)
+ {
+@@ -75,3 +75,20 @@ pthread_barrier_destroy(pthread_barrier_t *barrier)
+ 	pthread_mutex_destroy(&barrier->mutex);
+ 	return 0;
+ }
++#else
++int
++pthread_barrier_init(pthread_barrier_t *__restrict barrier, const pthread_barrierattr_t *__restrict attr, unsigned count) {
++    return 0;
++}
++
++int
++pthread_barrier_wait(pthread_barrier_t *barrier) {
++    return 0;
++}
++
++int
++pthread_barrier_destroy(pthread_barrier_t *barrier) {
++    return 0;
++}
++#endif
++
+diff --git a/src/template/emscripten b/src/template/emscripten
+new file mode 100644
+index 0000000000000000000000000000000000000000..33e2b56188e5e0d34b566508536067af95a07529
+--- /dev/null
++++ b/src/template/emscripten
+@@ -0,0 +1,13 @@
++# src/template/emscripten
++
++# Prefer unnamed POSIX semaphores if available, unless user overrides choice
++if test x"$PREFERRED_SEMAPHORES" = x"" ; then
++  PREFERRED_SEMAPHORES=UNNAMED_POSIX
++fi
++
++# Force _GNU_SOURCE on; plperl is broken with Perl 5.8.0 otherwise
++# This is also required for ppoll(2), and perhaps other things
++CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE"
++
++# Extra CFLAGS for code that will go into a shared library
++CFLAGS_SL="-fPIC"
+diff --git a/src/timezone/Makefile b/src/timezone/Makefile
+index c85e831247a5a8cf7035efa2ce6b73264b2ba8d7..d871b67582378f589b47db63fdf80b5844d09cd2 100644
+--- a/src/timezone/Makefile
++++ b/src/timezone/Makefile
+@@ -48,8 +48,12 @@ endif
+ # but GNU make versions <= 3.78.1 or perhaps later have a bug
+ # that causes a segfault;  GNU make 3.81 or later fixes this.
+ ifeq (,$(ZIC))
++ifeq ($(PORTNAME), emscripten)
++ZIC= /usr/sbin/zic
++else
+ ZIC= ./zic
+ endif
++endif
+ 
+ zic: $(ZICOBJS) | submake-libpgport
+ 	$(CC) $(CFLAGS) $(ZICOBJS) $(LDFLAGS) $(LDFLAGS_EX) $(LIBS) -o $@$(X)
+@@ -77,3 +81,6 @@ endif
+ 
+ clean distclean:
+ 	rm -f zic$(X) $(ZICOBJS) abbrevs.txt
++ifeq ($(PORTNAME), emscripten)
++	rm -f zic.wasm
++endif
+\ No newline at end of file
