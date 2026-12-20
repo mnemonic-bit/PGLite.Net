@@ -228,7 +228,7 @@ public sealed class SqlitePgLiteDataPump(SqlitePgLiteDataPumpOptions? options = 
                 ? parent.PrimaryKey
                 : key.Columns.Select(column => ResolveColumn(parent, column.Parent!)).ToArray();
             if (children.Length == parents.Length &&
-                children.Zip(parents).Any(pair => pair.First.TargetType != pair.Second.TargetType))
+                children.Zip(parents).Any(pair => !ForeignKeyTypesAreCompatible(pair.First.TargetType, pair.Second.TargetType)))
                 continue;
 
             var parentColumns = implicitParentKey ? "" : $" ({Identifiers(parents.Select(column => column.Name))})";
@@ -236,6 +236,9 @@ public sealed class SqlitePgLiteDataPump(SqlitePgLiteDataPumpOptions? options = 
                 $"REFERENCES {Table(parent.Name)}{parentColumns} ON UPDATE {Action(key.OnUpdate)} ON DELETE {Action(key.OnDelete)}");
         }
     }
+
+    private static bool ForeignKeyTypesAreCompatible(string child, string parent) =>
+        child == parent || (child, parent) is ("bigint", "numeric");
 
     private static void ResetIdentity(SqliteTable table, PGLite target)
     {
