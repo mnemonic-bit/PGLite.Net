@@ -53,7 +53,8 @@ namespace PGLiteNet.Tests
             var result = pgLite.Query("SELECT version()");
 
             var version = result.Rows.Should().ContainSingle().Which.Should().ContainSingle().Which;
-            version.Should().Contain("PostgreSQL 17.5");
+            var expectedVersion = Environment.GetEnvironmentVariable("PGLITE_EXPECTED_POSTGRES_VERSION") ?? "17.5";
+            version.Should().StartWith($"PostgreSQL {expectedVersion} on ");
         }
 
         [Fact]

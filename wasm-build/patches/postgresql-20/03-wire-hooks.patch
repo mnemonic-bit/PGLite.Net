@@ -1,9 +1,9 @@
 diff --git a/pglite-wasm/interactive_one.c b/pglite-wasm/interactive_one.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..c520e2d149c7406c4ce30b4dc25dba89bdef0911
+index 0000000000000000000000000000000000000000..18702ac5a066fe61a124298a221d37914a731eea
 --- /dev/null
 +++ b/pglite-wasm/interactive_one.c
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,405 @@
 +#include <unistd.h>  // access, unlink
 +#define PGL_LOOP
 +volatile sigjmp_buf local_sigjmp_buf;
@@ -94,7 +94,9 @@ index 0000000000000000000000000000000000000000..c520e2d149c7406c4ce30b4dc25dba89
 +	pq_init();					/* initialize libpq to talk to client */
 +    MyProcPort = (Port *) calloc(1, sizeof(Port));
 +#else
++    MemoryContext old_context = MemoryContextSwitchTo(TopMemoryContext);
 +    MyProcPort = pq_init(&dummy_sock);
++    MemoryContextSwitchTo(old_context);
 +#endif
 +	whereToSendOutput = DestRemote; /* now safe to ereport to client */
 +
