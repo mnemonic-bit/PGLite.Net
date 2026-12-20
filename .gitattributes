@@ -1,3 +1,4 @@
 /wasm-build/**/*.sh text eol=lf
 /wasm-build/**/*.patch text eol=lf
+/wasm-build/patches/*/series text eol=lf
 /wasm-build/Dockerfile text eol=lf
