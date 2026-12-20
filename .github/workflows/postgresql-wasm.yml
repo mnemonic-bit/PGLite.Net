@@ -21,8 +21,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ github.event_name == 'pull_request' && fromJSON('[{"artifact":"postgresql-wasm"},{"artifact":"postgresql-wasm-20devel","postgres_ref":"5c6276d533ed519c615c5d60692c95888f171340"}]') || fromJSON('[{"artifact":"postgresql-wasm"}]') }}
     env:
-      POSTGRES_REF: ${{ github.event_name == 'schedule' && 'master' || inputs.postgres_ref || 'REL_17_5' }}
+      POSTGRES_REF: ${{ matrix.postgres_ref || (github.event_name == 'schedule' && 'master') || inputs.postgres_ref || 'REL_17_5' }}
     steps:
       - uses: actions/checkout@v4
       - name: Build WASM from upstream PostgreSQL
@@ -43,6 +47,6 @@ jobs:
             --filter 'FullyQualifiedName~PGLiteTests&FullyQualifiedName!~QueryReturnsPostgresVersion'
       - uses: actions/upload-artifact@v4
         with:
-          name: postgresql-wasm
+          name: ${{ matrix.artifact }}
           path: artifacts/
           if-no-files-found: error

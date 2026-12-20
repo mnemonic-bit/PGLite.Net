@@ -22,11 +22,23 @@ git checkout --quiet --detach FETCH_HEAD
 commit=$(git rev-parse HEAD)
 echo "Building PostgreSQL $ref at $commit"
 
-if ! git apply --check "$builder/patches/postgresql-17.patch"; then
-    echo "The PostgreSQL 17 WASM port does not apply to $ref ($commit); a port for this upstream revision is required." >&2
+major=$(sed -n "s/^PACKAGE_VERSION='\([0-9][0-9]*\)[^']*'$/\1/p" configure)
+configure_flags=()
+case "$major" in
+    17) configure_flags+=(--disable-spinlocks) ;;
+    20) ;;
+    *)
+        echo "No PostgreSQL WASM port is available for $ref ($commit), major version ${major:-unknown}." >&2
+        exit 1
+        ;;
+esac
+
+patch="$builder/patches/postgresql-$major.patch"
+if ! git apply --check --whitespace=nowarn "$patch"; then
+    echo "The PostgreSQL $major WASM port does not apply to $ref ($commit); a port for this upstream revision is required." >&2
     exit 1
 fi
-git apply --whitespace=nowarn "$builder/patches/postgresql-17.patch"
+git apply --whitespace=nowarn "$patch"
 git apply --whitespace=nowarn "$builder/patches/dotnet-initdb.patch"
 
 prefix=/tmp/pglite
@@ -37,7 +49,7 @@ flags=(-O2 -fPIC -sWASM_BIGINT -sSUPPORT_LONGJMP=emscripten
 CFLAGS="${flags[*]}" LDFLAGS="-sWASM_BIGINT" LDFLAGS_SL="-sSIDE_MODULE=1" \
     emconfigure ./configure ac_cv_exeext=.js --host=wasm32-unknown-linux-gnu \
     --with-template=emscripten --prefix="$prefix" --with-includes="$work/pglite/includes" \
-    --disable-spinlocks --disable-largefile --without-llvm --without-readline \
+    "${configure_flags[@]}" --disable-largefile --without-llvm --without-readline \
     --without-icu --without-zlib
 
 jobs=${JOBS:-$(nproc)}

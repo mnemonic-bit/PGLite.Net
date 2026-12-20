@@ -83,9 +83,17 @@ source changes and the embedded PGlite entry point, not the fork's build
 infrastructure. The .NET build skips JavaScript-only worker initialization and
 does not set a bundled default password on the embedded PostgreSQL role.
 
+The same build script selects `patches/postgresql-20.patch` for PostgreSQL
+20devel. To reproduce the port, replace `REL_17_5` in the Docker command
+with [`5c6276d533ed519c615c5d60692c95888f171340`](https://github.com/postgres/postgres/commit/5c6276d533ed519c615c5d60692c95888f171340),
+the upstream `master` revision this patch targets. This ports the existing .NET
+guest ABI to 20devel without changing the default PostgreSQL 17.5 build or
+the checked-in 17.5 assets. PostgreSQL 20 uses the compiler's spinlock support
+because upstream removed `--disable-spinlocks`.
+
 The **PostgreSQL WASM** Actions workflow accepts an upstream ref on manual
 dispatch (default: `REL_17_5`), smoke-tests the generated files with the .NET
-host, and uploads them as an artifact. Its nightly schedule tracks upstream
-`master`. The PostgreSQL 17 patch is not yet ported to current `master`; those
-runs report the patch failure and publish no artifact rather than silently
-substituting a different ref.
+host, and uploads them as an artifact. Pull requests build both `REL_17_5`
+and the pinned 20devel revision. Nightly runs still track live upstream
+`master`; if it moves beyond what the patch supports, the run reports the
+failure rather than silently substituting a different revision.
