@@ -44,7 +44,7 @@ jobs:
         run: |
           cp artifacts/pglite.* PGLite.Net/WASM/
           dotnet test PGLite.Net.Tests --configuration Release \
-            --filter 'FullyQualifiedName~PGLiteTests&FullyQualifiedName!~QueryReturnsPostgresVersion'
+            --filter '(FullyQualifiedName~PGLiteTests&FullyQualifiedName!~QueryReturnsPostgresVersion)|FullyQualifiedName~DiskReopensDatabaseWithoutAnExplicitSave|FullyQualifiedName~HybridLoadsOnlyTheLastExplicitSave'
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

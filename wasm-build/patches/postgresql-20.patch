@@ -1378,10 +1378,10 @@ index 0000000000000000000000000000000000000000..eab516df76fe034eb6ef988ea4234bf5
 +
 diff --git a/pglite-wasm/pgl_mains.c b/pglite-wasm/pgl_mains.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..ab20394e07dffba211c054c190df44ff9ed2b9ef
+index 0000000000000000000000000000000000000000..ca969cb800e13fc5d61e31faf3bded942544d71e
 --- /dev/null
 +++ b/pglite-wasm/pgl_mains.c
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,443 @@
 +#include <setjmp.h>
 +
 +volatile int sf_connected = 0;
@@ -1687,6 +1687,8 @@ index 0000000000000000000000000000000000000000..ab20394e07dffba211c054c190df44ff
 +	/* read control file (error checking and contains config ) */
 +	LocalProcessControlFile(false);
 +
++	RegisterBuiltinShmemCallbacks();
++
 +	/*
 +	 * process any libraries that should be preloaded at postmaster start
 +	 */
@@ -1694,11 +1696,14 @@ index 0000000000000000000000000000000000000000..ab20394e07dffba211c054c190df44ff
 +
 +	/* Initialize MaxBackends */
 +	InitializeMaxBackends();
++	InitPostmasterChildSlots();
++	InitializeFastPathLocks();
 +PDEBUG("# 127"); /* on_shmem_exit stubs call start here */
 +	/*
 +	 * Give preloaded libraries a chance to request additional shared memory.
 +	 */
 +	process_shmem_requests();
++	ShmemCallRequestCallbacks();
 +
 +	/*
 +	 * Now that loadable modules have had their chance to request additional
