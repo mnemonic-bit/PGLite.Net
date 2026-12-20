@@ -26,7 +26,7 @@ major=$(sed -n "s/^PACKAGE_VERSION='\([0-9][0-9]*\)[^']*'$/\1/p" configure)
 configure_flags=()
 case "$major" in
     17) configure_flags+=(--disable-spinlocks) ;;
-    20) ;;
+    18|19|20) ;;
     *)
         echo "No PostgreSQL WASM port is available for $ref ($commit), major version ${major:-unknown}." >&2
         exit 1

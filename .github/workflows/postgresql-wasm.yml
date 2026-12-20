@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ github.event_name == 'pull_request' && fromJSON('[{"artifact":"postgresql-wasm"},{"artifact":"postgresql-wasm-20devel","postgres_ref":"5c6276d533ed519c615c5d60692c95888f171340"}]') || fromJSON('[{"artifact":"postgresql-wasm"}]') }}
+        include: ${{ github.event_name == 'pull_request' && fromJSON('[{"artifact":"postgresql-wasm"},{"artifact":"postgresql-wasm-18","postgres_ref":"REL_18_7"},{"artifact":"postgresql-wasm-19","postgres_ref":"REL_19_0"},{"artifact":"postgresql-wasm-20devel","postgres_ref":"5c6276d533ed519c615c5d60692c95888f171340"}]') || fromJSON('[{"artifact":"postgresql-wasm"}]') }}
     env:
       POSTGRES_REF: ${{ matrix.postgres_ref || (github.event_name == 'schedule' && 'master') || inputs.postgres_ref || 'REL_17_5' }}
     steps:
