@@ -410,10 +410,10 @@ index 0000000000000000000000000000000000000000..c520e2d149c7406c4ce30b4dc25dba89
 \ No newline at end of file
 diff --git a/pglite-wasm/pg_main.c b/pglite-wasm/pg_main.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..6b3759a754edaf15f8f85daa078a4377cb9f580c
+index 0000000000000000000000000000000000000000..48d0a9de258854f9130610c24d07eef6df82a257
 --- /dev/null
 +++ b/pglite-wasm/pg_main.c
-@@ -0,0 +1,551 @@
+@@ -0,0 +1,554 @@
 +
 +// for handling REVOKE exception in initdb
 +#if defined(__wasi__) || defined(__EMSCRIPTEN__)
@@ -865,9 +865,12 @@ index 0000000000000000000000000000000000000000..6b3759a754edaf15f8f85daa078a4377
 +            "-d", "3",
 +            WASM_PGOPTS,
 +            "-X", "1048576",
++            "-k",
 +            NULL
 +        };
 +        int boot_argc = sizeof(boot_argv) / sizeof(char *) - 1;
++        if (!initdb_data_checksums)
++            boot_argv[--boot_argc] = NULL;
 +
 +        set_pglocale_pgservice(boot_argv[0], PG_TEXTDOMAIN("initdb"));
 +
