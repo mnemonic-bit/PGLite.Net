@@ -1,0 +1,378 @@
+diff --git a/src/Makefile.shlib b/src/Makefile.shlib
+index 3825af5..b3b90b7 100644
+--- a/src/Makefile.shlib
++++ b/src/Makefile.shlib
+@@ -224,6 +224,34 @@ ifeq ($(SHLIB_EXPORTS),)
+   override CXXFLAGS += $(CXXFLAGS_SL_MODULE)
+ endif
+ 
++ifeq ($(PORTNAME), emscripten)
++  LINK.shared       = $(COMPILER) -shared -sSIDE_MODULE=1 -Wno-unused-function
++  ifdef soname
++    # emscripten uses unversioned shared libraries
++    shlib     = $(shlib_bare)
++    soname        = $(shlib_bare)
++  endif
++  BUILD.exports     = ( $(AWK) '/^[^\#]/ {printf "%s\n",$$1}' $< ) | sort -u >$@
++#  BUILD.exports     = ( echo '{ global:'; $(AWK) '/^[^\#]/ {printf "%s;\n",$$1}' $<; echo ' local: *; };' ) >$@
++  exports_file      = $(SHLIB_EXPORTS:%.txt=%.list)
++#  ifneq (,$(exports_file))
++#    LINK.shared     += -Wl,--version-script=$(exports_file)
++#  endif
++endif
++
++ifeq ($(PORTNAME), wasi)
++  LINK.shared       = wasi-shared
++  ifdef soname
++    # emscripten uses unversioned shared libraries
++    shlib     = $(shlib_bare)
++    soname        = $(shlib_bare)
++  endif
++  BUILD.exports     = ( echo '{ global:'; $(AWK) '/^[^\#]/ {printf "%s;\n",$$1}' $<; echo ' local: *; };' ) >$@
++  exports_file      = $(SHLIB_EXPORTS:%.txt=%.list)
++#  ifneq (,$(exports_file))
++#    LINK.shared     += -Wl,--version-script=$(exports_file)
++#  endif
++endif
+ 
+ ##
+ ## BUILD
+@@ -239,8 +267,11 @@ all-lib: lib$(NAME).pc
+ endif
+ 
+ all-static-lib: $(stlib)
+-
++ifdef wasi
++all-shared-lib: all-static-lib
++else
+ all-shared-lib: $(shlib)
++endif
+ 
+ # In this rule, "touch $@" works around a problem on some platforms wherein
+ # ar updates the library file's mod time with a value calculated to
+diff --git a/src/backend/Makefile b/src/backend/Makefile
+index c0be941..c41f1de 100644
+--- a/src/backend/Makefile
++++ b/src/backend/Makefile
+@@ -37,9 +37,11 @@ LOCALOBJS += utils/probes.o
+ endif
+ endif
+ 
+-OBJS = \
++ONLYOBJS = \
+ 	$(LOCALOBJS) \
+-	$(SUBDIROBJS) \
++	$(SUBDIROBJS)
++OBJS = \
++	$(ONLYOBJS) \
+ 	$(top_builddir)/src/common/libpgcommon_srv.a \
+ 	$(top_builddir)/src/port/libpgport_srv.a
+ 
+@@ -61,6 +63,7 @@ override LDFLAGS := $(LDFLAGS) $(LDFLAGS_EX) $(LDFLAGS_EX_BE)
+ 
+ all: submake-libpgport submake-catalog-headers submake-utils-headers postgres $(POSTGRES_IMP)
+ 
++ifneq ($(PORTNAME), emscripten)
+ ifneq ($(PORTNAME), cygwin)
+ ifneq ($(PORTNAME), win32)
+ 
+@@ -69,6 +72,22 @@ postgres: $(OBJS)
+ 
+ endif
+ endif
++endif
++
++ifeq ($(PORTNAME), emscripten)
++AR ?= llvm-ar
++LIBPGCORE ?= libpgcore.a
++LIBPG = libpostgres.a
++LIBPGMAIN = libpgmain.a
++PGCORE = $(top_builddir)/src/common/libpgcommon_srv.a $(top_builddir)/src/port/libpgport_srv.a $(LIBPG)
++PGMAIN = main/main.o tcop/postgres.o
++postgres: $(OBJS)
++	$(AR) rcs $(LIBPGMAIN) $(PGMAIN)
++	$(AR) rcs $(LIBPG) $(filter-out $(PGMAIN),$(call expand_subsys,$(ONLYOBJS)))
++	$(CC) -r -o $(top_builddir)/libpgcore.o -Wl,--whole-archive $(PGCORE)
++	$(AR) rcs $(LIBPGCORE) $(top_builddir)/libpgcore.o
++	COPTS="$(LOPTS)" $(CC) $(MAIN_MODULE) $(CFLAGS) $(LDFLAGS) -o $@$(X) $(LIBPGCORE) $(LIBPGMAIN) $(LIBS)
++endif
+ 
+ ifeq ($(PORTNAME), cygwin)
+ 
+@@ -95,7 +114,7 @@ libpostgres.a: postgres
+ 
+ endif # win32
+ 
+-$(top_builddir)/src/port/libpgport_srv.a: | submake-libpgport
++$(top_builddir)/src/port/libpgport_srv.a $(top_builddir)/src/common/libpgcommon_srv.a: | submake-libpgport
+ 
+ 
+ # The following targets are specified in make commands that appear in
+@@ -173,6 +192,11 @@ ifeq ($(PORTNAME), win32)
+ ifeq ($(MAKE_DLL), true)
+ 	$(INSTALL_DATA) libpostgres.a '$(DESTDIR)$(libdir)/libpostgres.a'
+ endif
++endif
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_DATA) $(LIBPG) '$(DESTDIR)$(libdir)/libpostgres.a'
++	$(INSTALL_DATA) $(LIBPGCORE) '$(DESTDIR)$(libdir)/libpgcore.a'
++	$(INSTALL_DATA) $(LIBPGMAIN) '$(DESTDIR)$(libdir)/libpgmain.a'
+ endif
+ 	$(MAKE) -C catalog install-data
+ 	$(MAKE) -C tsearch install-data
+@@ -194,6 +218,9 @@ ifeq ($(MAKE_EXPORTS), true)
+ 	$(INSTALL_DATA) $(POSTGRES_IMP) '$(DESTDIR)$(pkglibdir)/$(POSTGRES_IMP)'
+ 	$(INSTALL_PROGRAM) $(MKLDEXPORT) '$(DESTDIR)$(pgxsdir)/$(MKLDEXPORT_DIR)/mkldexport.sh'
+ endif
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) postgres.wasm '$(DESTDIR)$(bindir)/postgres.wasm'
++endif
+ 
+ .PHONY: install-bin
+ 
+@@ -214,7 +241,6 @@ ifeq ($(MAKE_EXPORTS), true)
+ 	$(MKDIR_P) '$(DESTDIR)$(pgxsdir)/$(MKLDEXPORT_DIR)'
+ endif
+ 
+-
+ ##########################################################################
+ 
+ uninstall:
+@@ -232,6 +258,12 @@ ifeq ($(PORTNAME), win32)
+ ifeq ($(MAKE_DLL), true)
+ 	rm -f '$(DESTDIR)$(libdir)/libpostgres.a'
+ endif
++endif
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(libdir)/libpostgres.a'
++	rm -f '$(DESTDIR)$(libdir)/libpgcore.a'
++	rm -f '$(DESTDIR)$(libdir)/libpgmain.a'
++	rm -f '$(DESTDIR)$(bindir)/postgres.wasm'
+ endif
+ 	$(MAKE) -C catalog uninstall-data
+ 	$(MAKE) -C tsearch uninstall-data
+@@ -254,6 +286,9 @@ endif
+ ifeq ($(PORTNAME), win32)
+ 	rm -f postgres.dll libpostgres.a $(WIN32RES)
+ endif
++ifeq ($(PORTNAME), emscripten)
++	rm -f postgres.wasm libpostgres.a libpgcore.a libpgmain.a $(top_builddir)/libpgcore.o
++endif
+ 
+ distclean: clean
+ # generated by configure
+diff --git a/src/bin/initdb/Makefile b/src/bin/initdb/Makefile
+index c0470ef..f92b29f 100644
+--- a/src/bin/initdb/Makefile
++++ b/src/bin/initdb/Makefile
+@@ -47,16 +47,25 @@ localtime.c: % : $(top_srcdir)/src/timezone/%
+ 
+ install: all installdirs
+ 	$(INSTALL_PROGRAM) initdb$(X) '$(DESTDIR)$(bindir)/initdb$(X)'
++ifeq ($(PORTNAME), emscripten)
++	$(INSTALL_PROGRAM) initdb.wasm '$(DESTDIR)$(bindir)/initdb.wasm'
++endif
+ 
+ installdirs:
+ 	$(MKDIR_P) '$(DESTDIR)$(bindir)'
+ 
+ uninstall:
+ 	rm -f '$(DESTDIR)$(bindir)/initdb$(X)'
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(bindir)/initdb.wasm'
++endif
+ 
+ clean distclean:
+ 	rm -f initdb$(X) $(OBJS) localtime.c
+ 	rm -rf tmp_check
++ifeq ($(PORTNAME), emscripten)
++	rm -f initdb.wasm
++endif
+ 
+ # ensure that changes in datadir propagate into object file
+ initdb.o: initdb.c $(top_builddir)/src/Makefile.global
+diff --git a/src/include/fmgr.h b/src/include/fmgr.h
+index 6859474..761f6fc 100644
+--- a/src/include/fmgr.h
++++ b/src/include/fmgr.h
+@@ -553,7 +553,10 @@ PG_MAGIC_FUNCTION_NAME(void) \
+ 	return &Pg_magic_data; \
+ } \
+ extern int no_such_variable
+-
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
++#undef PG_MODULE_MAGIC
++#define PG_MODULE_MAGIC
++#endif
+ 
+ /*-------------------------------------------------------------------------
+  *		Support routines and macros for callers of fmgr-compatible functions
+diff --git a/src/makefiles/Makefile.emscripten b/src/makefiles/Makefile.emscripten
+new file mode 100644
+index 0000000..72e4c10
+--- /dev/null
++++ b/src/makefiles/Makefile.emscripten
+@@ -0,0 +1,22 @@
++# Use --enable-new-dtags to generate DT_RUNPATH instead of DT_RPATH.
++# This allows LD_LIBRARY_PATH to still work when needed.
++rpath = 
++AROPT = crs
++
++# Rule for building a shared library from a single .o file
++%.so: %.o
++	$(CC) $(CFLAGS) $< $(LDFLAGS) $(LDFLAGS_SL) -shared -o $@
++# Use --enable-new-dtags to generate DT_RUNPATH instead of DT_RPATH.
++# This allows LD_LIBRARY_PATH to still work when needed.
++rpath = 
++AROPT = crs
++
++# Rule for building a shared library from a single .o file
++%.so: %.o
++	$(CC) $(CFLAGS) $< $(LDFLAGS) $(LDFLAGS_SL) -shared -o $@
++
++emscripten_include_dir := $(pkgincludedir)/emscripten
++emscripten_base_dir := $(emscripten_include_dir)/base
++emscripten_imports_dir := $(emscripten_base_dir)/imports
++emscripten_extension_dir := $(emscripten_include_dir)/extension
++emscripten_extension_imports_dir := $(emscripten_extension_dir)/imports
+\ No newline at end of file
+diff --git a/src/makefiles/pgxs.mk b/src/makefiles/pgxs.mk
+index 039cee3..99cf8ec 100644
+--- a/src/makefiles/pgxs.mk
++++ b/src/makefiles/pgxs.mk
+@@ -249,6 +249,12 @@ ifdef MODULES
+ ifeq ($(with_llvm), yes)
+ 	$(foreach mod, $(MODULES), $(call install_llvm_module,$(mod),$(mod).bc))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u *.o    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    *.o    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(emscripten_extension_imports_dir)/$(MODULES).imports'
++	rm -f undef.txt defs.txt
++endif # PORTNAME=emscripten
+ endif # MODULES
+ ifdef DOCS
+ ifdef docdir
+@@ -271,6 +277,12 @@ ifdef MODULE_big
+ ifeq ($(with_llvm), yes)
+ 	$(call install_llvm_module,$(MODULE_big),$(OBJS))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u $(OBJS)    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    $(OBJS)    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(emscripten_extension_imports_dir)/$(MODULE_big).imports'
++	rm -f undef.txt defs.txt
++endif # PORTNAME=emscripten
+ 
+ install: install-lib
+ endif # MODULE_big
+@@ -302,6 +314,9 @@ ifdef MODULE_big
+ installdirs: installdirs-lib
+ endif # MODULE_big
+ 
++ifeq ($(PORTNAME), emscripten)
++	$(MKDIR_P) '$(DESTDIR)$(emscripten_extension_imports_dir)'
++endif
+ 
+ uninstall:
+ ifneq (,$(EXTENSION))
+@@ -318,6 +333,9 @@ ifdef MODULES
+ ifeq ($(with_llvm), yes)
+ 	$(foreach mod, $(MODULES), $(call uninstall_llvm_module,$(mod)))
+ endif # with_llvm
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(MODULES).imports'
++endif
+ endif # MODULES
+ ifdef DOCS
+ 	rm -f $(addprefix '$(DESTDIR)$(docdir)/$(docmoduledir)'/, $(DOCS))
+@@ -340,6 +358,10 @@ ifeq ($(with_llvm), yes)
+ 	$(call uninstall_llvm_module,$(MODULE_big))
+ endif # with_llvm
+ 
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(MODULE_big).imports'
++endif
++
+ uninstall: uninstall-lib
+ endif # MODULE_big
+ 
+diff --git a/src/pl/plpgsql/src/Makefile b/src/pl/plpgsql/src/Makefile
+index 63cb96f..7bdf2cd 100644
+--- a/src/pl/plpgsql/src/Makefile
++++ b/src/pl/plpgsql/src/Makefile
+@@ -53,11 +53,20 @@ install: all install-lib install-data install-headers
+ installdirs: installdirs-lib
+ 	$(MKDIR_P) '$(DESTDIR)$(datadir)/extension'
+ 	$(MKDIR_P) '$(DESTDIR)$(includedir_server)'
++ifeq ($(PORTNAME), emscripten)
++	$(MKDIR_P) '$(DESTDIR)$(emscripten_extension_imports_dir)'
++endif
+ 
+ uninstall: uninstall-lib uninstall-data uninstall-headers
+ 
+ install-data: installdirs
+ 	$(INSTALL_DATA) $(addprefix $(srcdir)/, $(DATA)) '$(DESTDIR)$(datadir)/extension/'
++ifeq ($(PORTNAME), emscripten)
++	$(LLVM_NM) -u $(OBJS)    | awk '{print $$2}'              | sed '/^$$/d' | sort -u > undef.txt
++	$(LLVM_NM)    $(OBJS)    | awk '$$2 ~ /^[TDB]$$/ {print $$3}' | sed '/^$$/d' | sort -u > defs.txt
++	comm -23 undef.txt defs.txt > '$(DESTDIR)$(emscripten_extension_imports_dir)/$(NAME).imports'
++	rm -f undef.txt defs.txt
++endif
+ 
+ # The plpgsql.h header file is needed by instrumentation plugins
+ install-headers: installdirs
+@@ -65,6 +74,9 @@ install-headers: installdirs
+ 
+ uninstall-data:
+ 	rm -f $(addprefix '$(DESTDIR)$(datadir)/extension'/, $(notdir $(DATA)))
++ifeq ($(PORTNAME), emscripten)
++	rm -f '$(DESTDIR)$(emscripten_extension_imports_dir)/$(NAME).imports'
++endif
+ 
+ uninstall-headers:
+ 	rm -f '$(DESTDIR)$(includedir_server)/plpgsql.h'
+diff --git a/src/template/emscripten b/src/template/emscripten
+new file mode 100644
+index 0000000..33e2b56
+--- /dev/null
++++ b/src/template/emscripten
+@@ -0,0 +1,13 @@
++# src/template/emscripten
++
++# Prefer unnamed POSIX semaphores if available, unless user overrides choice
++if test x"$PREFERRED_SEMAPHORES" = x"" ; then
++  PREFERRED_SEMAPHORES=UNNAMED_POSIX
++fi
++
++# Force _GNU_SOURCE on; plperl is broken with Perl 5.8.0 otherwise
++# This is also required for ppoll(2), and perhaps other things
++CPPFLAGS="$CPPFLAGS -D_GNU_SOURCE"
++
++# Extra CFLAGS for code that will go into a shared library
++CFLAGS_SL="-fPIC"
+diff --git a/src/timezone/Makefile b/src/timezone/Makefile
+index c85e831..d871b67 100644
+--- a/src/timezone/Makefile
++++ b/src/timezone/Makefile
+@@ -48,8 +48,12 @@ endif
+ # but GNU make versions <= 3.78.1 or perhaps later have a bug
+ # that causes a segfault;  GNU make 3.81 or later fixes this.
+ ifeq (,$(ZIC))
++ifeq ($(PORTNAME), emscripten)
++ZIC= /usr/sbin/zic
++else
+ ZIC= ./zic
+ endif
++endif
+ 
+ zic: $(ZICOBJS) | submake-libpgport
+ 	$(CC) $(CFLAGS) $(ZICOBJS) $(LDFLAGS) $(LDFLAGS_EX) $(LIBS) -o $@$(X)
+@@ -77,3 +81,6 @@ endif
+ 
+ clean distclean:
+ 	rm -f zic$(X) $(ZICOBJS) abbrevs.txt
++ifeq ($(PORTNAME), emscripten)
++	rm -f zic.wasm
++endif
+\ No newline at end of file

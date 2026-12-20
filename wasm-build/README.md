@@ -83,13 +83,20 @@ source changes and the embedded PGlite entry point, not the fork's build
 infrastructure. The .NET build skips JavaScript-only worker initialization and
 does not set a bundled default password on the embedded PostgreSQL role.
 
-The same build script selects `patches/postgresql-20/` for PostgreSQL
-20devel. To reproduce the port, replace `REL_17_5` in the Docker command
-with [`5c6276d533ed519c615c5d60692c95888f171340`](https://github.com/postgres/postgres/commit/5c6276d533ed519c615c5d60692c95888f171340),
-the upstream `master` revision this patch targets. This ports the existing .NET
-guest ABI to 20devel without changing the default PostgreSQL 17.5 build or
-the checked-in 17.5 assets. PostgreSQL 20 uses the compiler's spinlock support
-because upstream removed `--disable-spinlocks`.
+The builder selects a patch series based on the upstream major version. To
+build another version of the existing .NET guest ABI, replace `REL_17_5` in
+the Docker command with one of these targets:
+
+| PostgreSQL | Upstream target |
+| --- | --- |
+| 17.5 (default) | [`REL_17_5`](https://github.com/postgres/postgres/tree/REL_17_5) |
+| 18.7 | [`REL_18_7`](https://github.com/postgres/postgres/tree/REL_18_7) |
+| 19.0 | [`REL_19_0`](https://github.com/postgres/postgres/tree/REL_19_0) |
+| 20devel | [`5c6276d533ed519c615c5d60692c95888f171340`](https://github.com/postgres/postgres/commit/5c6276d533ed519c615c5d60692c95888f171340) |
+
+PostgreSQL 18 and later use the compiler's spinlock support because upstream
+removed `--disable-spinlocks`. The default build and checked-in assets stay
+at PostgreSQL 17.5.
 
 Each directory's `series` lists its patches in application order:
 
@@ -101,11 +108,11 @@ Each directory's `series` lists its patches in application order:
 
 The build checks each patch before applying it and reports the failing patch
 and upstream commit on drift. The shared `patches/dotnet-initdb.patch` is
-applied after either series.
+applied after the selected series.
 
 The **PostgreSQL WASM** Actions workflow accepts an upstream ref on manual
 dispatch (default: `REL_17_5`), smoke-tests the generated files with the .NET
-host, and uploads them as an artifact. Pull requests build both `REL_17_5`
-and the pinned 20devel revision. Nightly runs still track live upstream
+host, and uploads them as an artifact. Pull requests build all four targets
+listed above. Nightly runs still track live upstream
 `master`; if it moves beyond what the patch supports, the run reports the
 failure rather than silently substituting a different revision.
