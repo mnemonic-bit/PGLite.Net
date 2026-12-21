@@ -23,5 +23,15 @@
   <Target Name="_ValidatePGLiteWasmAssets" BeforeTargets="GenerateNuspec">
     <Error Condition="!Exists('%(_PGLiteRequiredWasm.Identity)')"
            Text="Missing PostgreSQL WASM asset '%(_PGLiteRequiredWasm.Identity)'. Build the assets with wasm-build/build.sh and put them in WASM/, or pack with -p:PGLiteWasmDir=path/to/artifacts." />
+    <PropertyGroup>
+      <_PGLiteVersionFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(PGLiteWasmDir)/postgres-version.txt'))</_PGLiteVersionFile>
+    </PropertyGroup>
+    <PropertyGroup Condition="Exists('$(_PGLiteVersionFile)')">
+      <_PGLiteActualVersion>$([System.IO.File]::ReadAllText('$(_PGLiteVersionFile)').Trim())</_PGLiteActualVersion>
+      <_PGLiteActualMajor>$([System.Text.RegularExpressions.Regex]::Match('$(_PGLiteActualVersion)', '^\d+').Value)</_PGLiteActualMajor>
+      <_PGLiteExpectedMajor>$([System.Text.RegularExpressions.Regex]::Match('$(Version)', '^\d+').Value)</_PGLiteExpectedMajor>
+    </PropertyGroup>
+    <Error Condition="Exists('$(_PGLiteVersionFile)') and '$(_PGLiteActualMajor)' != '$(_PGLiteExpectedMajor)'"
+           Text="'$(PGLiteWasmDir)' contains PostgreSQL '$(_PGLiteActualVersion)' rather than PostgreSQL $(_PGLiteExpectedMajor)." />
   </Target>
 </Project>
