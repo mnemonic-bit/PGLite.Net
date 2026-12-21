@@ -1,6 +1,10 @@
 title: PGLite.Net
 description: Embedded PostgreSQL for .NET
 theme: jekyll-theme-primer
+github:
+  source:
+    branch: master
+    path: /docs
 defaults:
   - scope:
       path: ""
