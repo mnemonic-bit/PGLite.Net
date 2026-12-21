@@ -11,6 +11,9 @@ The PostgreSQL WebAssembly build is produced with this repository's own
 
 > **Status:** early development. The API is small and may change.
 
+Read the [PGLite.Net documentation](https://mnemonic-bit.github.io/PGLite.Net/)
+for installation, storage, integrations, and build guides.
+
 ## Requirements
 
 - .NET 10 SDK
@@ -159,8 +162,8 @@ dotnet test PGLite.Net.Tests
 `PGLite.Net.EFCore.SpecificationTests` inherits Microsoft's canonical relational
 specifications at the EF Core version used by Npgsql. The tests run against
 temporary PGLite instances through the embedded Npgsql bridge; no external
-PostgreSQL server is needed. The project is built with the solution; run its
-specifications locally with:
+PostgreSQL server is needed. The project is part of the solution and can be
+run locally.
 
 ```sh
 dotnet test PGLite.Net.EFCore.SpecificationTests
@@ -178,7 +181,7 @@ remaining upstream `*TestBase` classes are tracked in
 
 To advance the rollout:
 
-1. Run one deferred class without changing the CI baseline:
+1. Run one deferred class without changing the default test set:
    ```sh
    PGLITE_RUN_DEFERRED_EF_SPECS=1 dotnet test PGLite.Net.EFCore.SpecificationTests --filter 'FullyQualifiedName~TransactionSpecificationTests'
    ```
@@ -189,7 +192,7 @@ To advance the rollout:
    inherit its canonical base class, use the PGLite test-store factory in the
    fixture, and start with a `[DeferredSpecification]` marker that explains
    what is deferred.
-3. Run the default specification project again to check the new CI baseline.
+3. Run the default specification project again to check the new test set.
 
 ## Project layout
 

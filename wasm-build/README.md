@@ -120,8 +120,9 @@ The build checks each patch before applying it and reports the failing patch
 and upstream commit on drift. The shared `patches/dotnet-initdb.patch` is
 applied after the selected series.
 
-The **PostgreSQL WASM** Actions workflow runs when WASM build files change
-on the main branch or when dispatched manually with an upstream ref
-(default: `REL_17_5`). It smoke-tests the generated files with the .NET host
-(including checking the server version against the fetched source) and
-uploads them as an artifact. It does not run on pull requests or nightly.
+The **PostgreSQL WASM** Actions workflow accepts an upstream ref on manual
+dispatch (default: `REL_17_5`), smoke-tests the generated files with the .NET
+host (including checking the server version against the fetched source), and
+uploads them as an artifact. Pushes to the mainline run this workflow only
+when the build inputs or workflow change, and use the default ref. It does
+not run on pull requests or on a schedule.
