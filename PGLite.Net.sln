@@ -19,6 +19,14 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.DataPump.Tests",
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.Benchmarks", "PGLite.Net.Benchmarks\PGLite.Net.Benchmarks.csproj", "{ED350728-295D-4013-A7C8-6F79EBFFE1D6}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.Engine.Postgres17", "PGLite.Net.Engine.Postgres17\PGLite.Net.Engine.Postgres17.csproj", "{00C71638-8BA2-4EA7-9B0C-5E9A2AE15F29}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.Engine.Postgres18", "PGLite.Net.Engine.Postgres18\PGLite.Net.Engine.Postgres18.csproj", "{BAB4D278-585B-4000-A891-337B234C6273}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.Engine.Postgres19", "PGLite.Net.Engine.Postgres19\PGLite.Net.Engine.Postgres19.csproj", "{DB2646FF-3253-4ADA-9159-3CA500AFBAEC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.Engine.Postgres20", "PGLite.Net.Engine.Postgres20\PGLite.Net.Engine.Postgres20.csproj", "{F4540935-0D93-4E59-8D85-E889FD3DC366}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -57,6 +65,22 @@ Global
 		{ED350728-295D-4013-A7C8-6F79EBFFE1D6}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{ED350728-295D-4013-A7C8-6F79EBFFE1D6}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{ED350728-295D-4013-A7C8-6F79EBFFE1D6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{00C71638-8BA2-4EA7-9B0C-5E9A2AE15F29}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{00C71638-8BA2-4EA7-9B0C-5E9A2AE15F29}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{00C71638-8BA2-4EA7-9B0C-5E9A2AE15F29}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{00C71638-8BA2-4EA7-9B0C-5E9A2AE15F29}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BAB4D278-585B-4000-A891-337B234C6273}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BAB4D278-585B-4000-A891-337B234C6273}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BAB4D278-585B-4000-A891-337B234C6273}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BAB4D278-585B-4000-A891-337B234C6273}.Release|Any CPU.Build.0 = Release|Any CPU
+		{DB2646FF-3253-4ADA-9159-3CA500AFBAEC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{DB2646FF-3253-4ADA-9159-3CA500AFBAEC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{DB2646FF-3253-4ADA-9159-3CA500AFBAEC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{DB2646FF-3253-4ADA-9159-3CA500AFBAEC}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F4540935-0D93-4E59-8D85-E889FD3DC366}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F4540935-0D93-4E59-8D85-E889FD3DC366}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F4540935-0D93-4E59-8D85-E889FD3DC366}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F4540935-0D93-4E59-8D85-E889FD3DC366}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

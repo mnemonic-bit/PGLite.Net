@@ -34,8 +34,11 @@ internal sealed class PgLiteWasmBinding : IDisposable
 
     public PgLiteWasmBinding(string directory, PGLiteStorage storage)
     {
-        var wasm = File.ReadAllBytes(Path.Combine(directory, "pglite.wasm"));
-        _vfs = new(Path.Combine(directory, "pglite.data"), Path.Combine(directory, "pglite.data.manifest.json"), storage);
+        var wasmPath = RequireWasmAsset(directory, "pglite.wasm");
+        var dataPath = RequireWasmAsset(directory, "pglite.data");
+        var manifestPath = RequireWasmAsset(directory, "pglite.data.manifest.json");
+        var wasm = File.ReadAllBytes(wasmPath);
+        _vfs = new(dataPath, manifestPath, storage);
         _engine = new Engine();
         _store = new Store(_engine);
 
@@ -59,6 +62,16 @@ internal sealed class PgLiteWasmBinding : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    private static string RequireWasmAsset(string directory, string fileName)
+    {
+        var path = Path.Combine(directory, fileName);
+        if (!File.Exists(path))
+            throw new FileNotFoundException(
+                $"PostgreSQL WASM asset '{path}' is missing. Install a PGLite.Net.Engine.Postgres<Major> NuGet package (for example, PGLite.Net.Engine.Postgres17) in your application project.",
+                path);
+        return path;
     }
 
     public void Boot()

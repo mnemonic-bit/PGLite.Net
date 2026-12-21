@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../eng/PGLite.Net.Engine.props" />
+  <PropertyGroup>
+    <Version>17.5.0</Version>
+    <Description>PostgreSQL 17 WebAssembly engine for PGLite.Net.</Description>
+  </PropertyGroup>
+  <Import Project="../eng/PGLite.Net.Engine.targets" />
+</Project>

@@ -9,7 +9,7 @@ Wasmtime. You get PostgreSQL's SQL engine without installing or running a
 separate PostgreSQL server or starting a container. The project is in early
 development; APIs may change.
 
-- [Get started]({{ '/getting-started.html' | relative_url }}): install the package,
+- [Get started]({{ '/getting-started.html' | relative_url }}): install the runtime and an engine,
   run your first query, and choose where data lives.
 - [Architecture]({{ '/architecture.html' | relative_url }}): how the host, WASM
   bundle, and optional Npgsql bridge fit together.

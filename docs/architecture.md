@@ -13,7 +13,7 @@ still expects operating-system services such as file access; the host
 implements the Emscripten calls and provides a virtual filesystem backed
 by the [selected storage mode]({{ '/getting-started.html#keep-your-data' | relative_url }}).
 
-The package copies three assets into the application's output `WASM/`
+The engine package copies three assets into the application's output `WASM/`
 directory: `pglite.wasm` (the executable module), `pglite.data` (initial
 filesystem files), and `pglite.data.manifest.json` (file offsets in the data
 bundle). Use all three from the same [build]({{ '/wasm-build.html' | relative_url }}).

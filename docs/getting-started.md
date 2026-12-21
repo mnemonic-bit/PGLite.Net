@@ -7,21 +7,26 @@ title: Get started
 # Get started
 
 Use the .NET 10 SDK. From your application directory, install the core package
-from a NuGet source that carries it:
+and one PostgreSQL engine from a NuGet source that carries them:
 
 ```sh
 dotnet add package PGLite.Net
+dotnet add package PGLite.Net.Engine.Postgres17 --version 17.5.0
 ```
 
+The engine reference in your `.csproj` selects the PostgreSQL major, not your
+C# code. Add one engine even when using EF Core, Npgsql, or DataPump.
+
 The repository does not currently publish its packages to NuGet.org. To create
-a package locally, run this from a clone of the repository:
+both packages locally, run this from a clone of the repository:
 
 ```sh
 dotnet pack PGLite.Net/PGLite.Net.csproj -c Release -o ./packages
+dotnet pack PGLite.Net.Engine.Postgres17/PGLite.Net.Engine.Postgres17.csproj -c Release -o ./packages
 ```
 
 Add the resulting `packages` directory to your application's NuGet sources
-(or use the project directly with `dotnet add reference`).
+(or reference both projects directly with `dotnet add reference`).
 
 ## Run a query
 

@@ -19,9 +19,8 @@ docker run --rm --platform linux/amd64 \
   --mount "type=bind,src=$PWD/artifacts,dst=/out" \
   pglite-net-wasm-builder:3.1.74 bash /builder/build.sh REL_17_5
 
-cp artifacts/pglite.* PGLite.Net/WASM/
 PGLITE_EXPECTED_POSTGRES_VERSION="$(cat artifacts/postgres-version.txt)" \
-  dotnet test PGLite.Net.Tests -c Release
+  dotnet test PGLite.Net.Tests -c Release -p:PGLiteWasmDir="$PWD/artifacts"
 ```
 
 The script fetches the requested ref from upstream PostgreSQL, applies the port,
