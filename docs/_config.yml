@@ -1,0 +1,8 @@
+title: PGLite.Net
+description: Embedded PostgreSQL for .NET
+theme: jekyll-theme-primer
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default

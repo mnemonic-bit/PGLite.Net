@@ -124,7 +124,6 @@ applied after the selected series.
 The **PostgreSQL WASM** Actions workflow accepts an upstream ref on manual
 dispatch (default: `REL_17_5`), smoke-tests the generated files with the .NET
 host (including checking the server version against the fetched source), and
-uploads them as an artifact. Pull requests build all four targets
-listed above. Nightly runs still track live upstream
-`master`; if it moves beyond what the patch supports, the run reports the
-failure rather than silently substituting a different revision.
+uploads them as an artifact. Pushes to the mainline run this workflow only
+when the build inputs or workflow change, and use the default ref. It does
+not run on pull requests or on a schedule.
