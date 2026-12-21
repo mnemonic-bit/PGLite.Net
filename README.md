@@ -25,8 +25,7 @@ dotnet add package PGLite.Net.Engine.Postgres17 --version 17.5.0
 ```
 
 The engine package reference in your `.csproj` selects the PostgreSQL major;
-your C# code stays the same. See the [documentation](docs/index.md) for
-[engine versions and platform support](docs/postgres-versions.md).
+your C# code stays the same.
 
 ## Usage
 
