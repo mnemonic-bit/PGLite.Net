@@ -17,6 +17,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.DataPump", "PGLi
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.DataPump.Tests", "PGLite.Net.DataPump.Tests\PGLite.Net.DataPump.Tests.csproj", "{EDD1BC5D-8793-45BB-BC7D-B83775D9A631}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PGLite.Net.Benchmarks", "PGLite.Net.Benchmarks\PGLite.Net.Benchmarks.csproj", "{ED350728-295D-4013-A7C8-6F79EBFFE1D6}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -51,6 +53,10 @@ Global
 		{EDD1BC5D-8793-45BB-BC7D-B83775D9A631}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{EDD1BC5D-8793-45BB-BC7D-B83775D9A631}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{EDD1BC5D-8793-45BB-BC7D-B83775D9A631}.Release|Any CPU.Build.0 = Release|Any CPU
+		{ED350728-295D-4013-A7C8-6F79EBFFE1D6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{ED350728-295D-4013-A7C8-6F79EBFFE1D6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{ED350728-295D-4013-A7C8-6F79EBFFE1D6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{ED350728-295D-4013-A7C8-6F79EBFFE1D6}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
