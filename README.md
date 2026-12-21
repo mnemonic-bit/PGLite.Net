@@ -2,8 +2,8 @@
 
 PGLite.Net is a .NET library that embeds PostgreSQL in your application. It runs
 PostgreSQL compiled to WebAssembly inside the
-[Wasmtime](https://github.com/bytecodealliance/wasmtime-dotnet) runtime. No PostgreSQL
-server, Docker container or native binaries are needed.
+[Wasmtime](https://github.com/bytecodealliance/wasmtime-dotnet) runtime. No separate
+PostgreSQL server, Docker container, or native PostgreSQL installation is needed.
 
 The project is inspired by ElectricSQL's [PGlite](https://github.com/electric-sql/pglite).
 The PostgreSQL WebAssembly build is produced with this repository's own
@@ -14,6 +14,19 @@ The PostgreSQL WebAssembly build is produced with this repository's own
 ## Requirements
 
 - .NET 10 SDK
+
+## Installation
+
+Install the .NET runtime library and one PostgreSQL engine in your app project:
+
+```sh
+dotnet add package PGLite.Net
+dotnet add package PGLite.Net.Engine.Postgres17 --version 17.5.0
+```
+
+The engine package reference in your `.csproj` selects the PostgreSQL major;
+your C# code stays the same. See the [documentation](docs/index.md) for
+[engine versions and platform support](docs/postgres-versions.md).
 
 ## Usage
 
@@ -147,7 +160,8 @@ dotnet test PGLite.Net.Tests
 `PGLite.Net.EFCore.SpecificationTests` inherits Microsoft's canonical relational
 specifications at the EF Core version used by Npgsql. The tests run against
 temporary PGLite instances through the embedded Npgsql bridge; no external
-PostgreSQL server is needed. The project is part of the solution and runs in CI.
+PostgreSQL server is needed. The project is built with the solution; run its
+specifications locally with:
 
 ```sh
 dotnet test PGLite.Net.EFCore.SpecificationTests
@@ -185,7 +199,7 @@ To advance the rollout:
 | `PGLite.Net/PGLite.cs` | Public `PGLite` class |
 | `PGLite.Net/Protocol/` | PostgreSQL wire protocol encoding and result types |
 | `PGLite.Net/Binding/` | Wasmtime host: Emscripten syscalls, virtual file system, module linking |
-| `PGLite.Net/WASM/` | `pglite.wasm` and its file system image `pglite.data` |
+| `PGLite.Net.Engine.Postgres17/WASM/` | PostgreSQL 17.5 WASM, filesystem image, and matching manifest |
 | `PGLite.Net.Npgsql/` | In-process wire bridge and Npgsql data source |
 | `PGLite.Net.EntityFrameworkCore/` | EF Core `UsePGLite` options extension |
 | `PGLite.Net.Tests/` | xUnit tests |

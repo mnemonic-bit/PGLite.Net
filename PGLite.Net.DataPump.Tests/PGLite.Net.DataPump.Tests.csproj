@@ -12,6 +12,7 @@
     <PackageReference Include="xunit" Version="2.5.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
     <ProjectReference Include="..\PGLite.Net.DataPump\PGLite.Net.DataPump.csproj" />
+    <ProjectReference Include="..\PGLite.Net.Engine.Postgres17\PGLite.Net.Engine.Postgres17.csproj" />
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

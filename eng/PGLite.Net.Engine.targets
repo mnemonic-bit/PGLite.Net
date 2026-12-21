@@ -1,0 +1,27 @@
+<Project>
+  <ItemGroup>
+    <_PGLiteRequiredWasm Include="$(PGLiteWasmDir)/pglite.wasm;$(PGLiteWasmDir)/pglite.data;$(PGLiteWasmDir)/pglite.data.manifest.json" />
+    <None Remove="@(_PGLiteRequiredWasm)" />
+    <_PGLiteWasm Include="$(PGLiteWasmDir)/pglite.wasm" Condition="Exists('$(PGLiteWasmDir)/pglite.wasm')" />
+    <_PGLiteWasm Include="$(PGLiteWasmDir)/pglite.data" Condition="Exists('$(PGLiteWasmDir)/pglite.data')" />
+    <_PGLiteWasm Include="$(PGLiteWasmDir)/pglite.data.manifest.json" Condition="Exists('$(PGLiteWasmDir)/pglite.data.manifest.json')" />
+    <None Include="@(_PGLiteWasm)" Link="WASM/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+          Pack="true" PackagePath="WASM/%(Filename)%(Extension)" />
+    <None Include="$(MSBuildThisFileDirectory)PGLite.Net.Engine.Consumer.targets"
+          Pack="true" PackagePath="buildTransitive/$(MSBuildProjectName).targets" />
+    <None Include="$(MSBuildThisFileDirectory)_._" Pack="true" PackagePath="lib/$(TargetFramework)/_._" />
+    <None Include="$(MSBuildThisFileDirectory)Engine.README.md" Pack="true" PackagePath="README.md" />
+    <None Include="$(MSBuildThisFileDirectory)../LICENSE" Pack="true" PackagePath="\" />
+    <None Include="$(PGLiteWasmDir)/POSTGRESQL-LICENSE" Condition="Exists('$(PGLiteWasmDir)/POSTGRESQL-LICENSE')"
+          Pack="true" PackagePath="\" />
+    <None Include="$(MSBuildThisFileDirectory)../wasm-build/patches/POSTGRESQL-LICENSE"
+          Condition="!Exists('$(PGLiteWasmDir)/POSTGRESQL-LICENSE')"
+          Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <Target Name="_ValidatePGLiteWasmAssets" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('%(_PGLiteRequiredWasm.Identity)')"
+           Text="Missing PostgreSQL WASM asset '%(_PGLiteRequiredWasm.Identity)'. Build the assets with wasm-build/build.sh and put them in WASM/, or pack with -p:PGLiteWasmDir=path/to/artifacts." />
+  </Target>
+</Project>

@@ -20,6 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\PGLite.Net.EntityFrameworkCore\PGLite.Net.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\PGLite.Net\PGLite.Net.csproj" />
+    <ProjectReference Include="..\PGLite.Net.Engine.Postgres17\PGLite.Net.Engine.Postgres17.csproj" />
   </ItemGroup>
 
   <ItemGroup>

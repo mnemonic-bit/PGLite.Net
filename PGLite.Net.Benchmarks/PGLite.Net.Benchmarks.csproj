@@ -13,6 +13,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
     <ProjectReference Include="..\PGLite.Net\PGLite.Net.csproj" />
+    <ProjectReference Include="..\PGLite.Net.Engine.Postgres17\PGLite.Net.Engine.Postgres17.csproj" />
     <ProjectReference Include="..\PGLite.Net.Npgsql\PGLite.Net.Npgsql.csproj" />
   </ItemGroup>
 

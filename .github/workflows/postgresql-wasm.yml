@@ -40,7 +40,7 @@ jobs:
           dotnet-version: 10.0.x
       - name: Run queries using the generated WASM
         run: |
-          cp artifacts/pglite.* PGLite.Net/WASM/
+          cp artifacts/pglite.* PGLite.Net.Engine.Postgres17/WASM/
           PGLITE_EXPECTED_POSTGRES_VERSION=$(< artifacts/postgres-version.txt)
           export PGLITE_EXPECTED_POSTGRES_VERSION
           dotnet test PGLite.Net.Tests --configuration Release \

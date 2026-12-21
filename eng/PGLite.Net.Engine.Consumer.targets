@@ -1,0 +1,13 @@
+<Project>
+  <ItemGroup>
+    <_PGLiteEnginePackage Include="$(MSBuildThisFileName)" />
+    <None Include="$(MSBuildThisFileDirectory)../WASM/*"
+          Link="WASM/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="_ValidatePGLiteEnginePackages" BeforeTargets="BeforeBuild">
+    <Error Code="PGLE001" Condition="@(_PGLiteEnginePackage->Count()) &gt; 1"
+           Text="Reference exactly one PGLite.Net engine package. Found: @(_PGLiteEnginePackage, ', ')." />
+  </Target>
+</Project>

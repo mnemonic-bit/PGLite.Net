@@ -33,7 +33,7 @@ docker run --rm --platform linux/amd64 pglite-net-wasm-builder:3.1.74 sh -ec '
 
 ## Relationship to ElectricSQL's builder
 
-The checked-in `PGLite.Net/WASM/pglite.wasm` identifies itself as PostgreSQL
+The checked-in `PGLite.Net.Engine.Postgres17/WASM/pglite.wasm` identifies itself as PostgreSQL
 17.5 compiled with Emscripten 3.1.74. The matching toolchain generation is
 documented in ElectricSQL's [PostgreSQL 17.5 builder Dockerfile](https://github.com/electric-sql/postgres-pglite/blob/06c837c6a30335169df786c610ed224bc51d81c0/pglite/builder/Dockerfile)
 and [Docker wrapper](https://github.com/electric-sql/postgres-pglite/blob/06c837c6a30335169df786c610ed224bc51d81c0/build-with-docker.sh),
@@ -68,7 +68,7 @@ Use the three `pglite.*` files together; the manifest records offsets into
 that exact data bundle.
 
 ```sh
-cp artifacts/pglite.* PGLite.Net/WASM/
+cp artifacts/pglite.* PGLite.Net.Engine.Postgres17/WASM/
 dotnet test PGLite.Net.Tests --configuration Release
 ```
 
@@ -103,8 +103,7 @@ After building the pinned 20devel revision, run the full .NET suite (including
 the EF Core specifications) against the generated bundle:
 
 ```sh
-cp artifacts/pglite.* PGLite.Net/WASM/
-PGLITE_EXPECTED_POSTGRES_VERSION=20devel dotnet test PGLite.Net.sln --configuration Release
+PGLITE_EXPECTED_POSTGRES_VERSION=20devel dotnet test PGLite.Net.sln --configuration Release -p:PGLiteWasmDir="$PWD/artifacts"
 ```
 
 The version assertion defaults to 17.5 for the checked-in bundle.
@@ -121,10 +120,8 @@ The build checks each patch before applying it and reports the failing patch
 and upstream commit on drift. The shared `patches/dotnet-initdb.patch` is
 applied after the selected series.
 
-The **PostgreSQL WASM** Actions workflow accepts an upstream ref on manual
-dispatch (default: `REL_17_5`), smoke-tests the generated files with the .NET
-host (including checking the server version against the fetched source), and
-uploads them as an artifact. Pull requests build all four targets
-listed above. Nightly runs still track live upstream
-`master`; if it moves beyond what the patch supports, the run reports the
-failure rather than silently substituting a different revision.
+The **PostgreSQL WASM** Actions workflow runs when WASM build files change
+on the main branch or when dispatched manually with an upstream ref
+(default: `REL_17_5`). It smoke-tests the generated files with the .NET host
+(including checking the server version against the fetched source) and
+uploads them as an artifact. It does not run on pull requests or nightly.
